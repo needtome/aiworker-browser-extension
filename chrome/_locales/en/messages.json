@@ -1,0 +1,349 @@
+{
+  "confirm_page_title": {
+    "message": "AI Worker confirmation"
+  },
+  "confirm_eyebrow": {
+    "message": "LOCAL CONFIRMATION"
+  },
+  "confirm_loading": {
+    "message": "Checking request…"
+  },
+  "confirm_password_warning": {
+    "message": "After you confirm, the password will be sent to the named site. AI Worker will not click Submit or send the form."
+  },
+  "confirm_close_warning": {
+    "message": "Only tabs opened by the AI Worker extension will close. If you changed the page or the form has unsaved data, continue only if you are sure."
+  },
+  "confirm_not_available": {
+    "message": "not available"
+  },
+  "confirm_origin_top": {
+    "message": "Site"
+  },
+  "confirm_origin_frame": {
+    "message": "Field source"
+  },
+  "confirm_action": {
+    "message": "Action"
+  },
+  "confirm_account": {
+    "message": "Account"
+  },
+  "confirm_entry": {
+    "message": "Entry"
+  },
+  "confirm_cancel": {
+    "message": "Cancel"
+  },
+  "confirm_password_submit": {
+    "message": "Confirm and fill"
+  },
+  "confirm_close_submit": {
+    "message": "Confirm closing tabs"
+  },
+  "confirm_generate_title": {
+    "message": "Create and save a password?"
+  },
+  "confirm_fill_title": {
+    "message": "Fill the saved password?"
+  },
+  "confirm_generate_action": {
+    "message": "Create a new password, save it locally, and fill the field"
+  },
+  "confirm_fill_action": {
+    "message": "Fill the field with a password from the local vault"
+  },
+  "confirm_generate_account": {
+    "message": "Review or enter the account below"
+  },
+  "confirm_generate_label": {
+    "message": "Enter an entry name below"
+  },
+  "confirm_account_input": {
+    "message": "Your login or email address"
+  },
+  "confirm_label_input": {
+    "message": "Entry name"
+  },
+  "confirm_expiry": {
+    "message": "Request expires in $seconds$ sec.",
+    "placeholders": {
+      "seconds": {
+        "content": "$1"
+      }
+    }
+  },
+  "confirm_expired": {
+    "message": "Confirmation expired. Nothing was filled."
+  },
+  "confirm_cancelled_title": {
+    "message": "Request was cancelled"
+  },
+  "confirm_timeout": {
+    "message": "The request expired or the session closed. Nothing was filled."
+  },
+  "confirm_form_required": {
+    "message": "Enter an account and entry name."
+  },
+  "confirm_failed": {
+    "message": "The request expired or failed validation. Nothing was filled."
+  },
+  "confirm_close_title": {
+    "message": "Close AI Worker tabs?"
+  },
+  "confirm_close_tabs": {
+    "message": "Tabs"
+  },
+  "confirm_close_action": {
+    "message": "Close only the listed tabs opened by the AI Worker extension"
+  },
+  "confirm_close_origin_list": {
+    "message": "Tabs: $origins$",
+    "placeholders": {
+      "origins": {
+        "content": "$1"
+      }
+    }
+  },
+  "confirm_close_human": {
+    "message": "You interacted with this page."
+  },
+  "confirm_close_unsaved": {
+    "message": "The form has unsaved data, or its state could not be checked."
+  },
+  "vault_not_initialized": {
+    "message": "not set up"
+  },
+  "vault_locked": {
+    "message": "locked"
+  },
+  "vault_locked_write_only": {
+    "message": "locked · new passwords can be saved"
+  },
+  "vault_unlocked": {
+    "message": "unlocked"
+  },
+  "vault_status_locked_write_only": {
+    "message": "The vault is locked. You can create a new password, confirm it here, and save it. Unlock the vault to list or use existing entries."
+  },
+  "vault_duplicate_notice": {
+    "message": "Possible duplicate. Review this entry; it was saved and was not deleted automatically."
+  },
+  "vault_auto_generate": {
+    "message": "Allow a random password to be created when a fill is requested. The extension will still ask for your local confirmation before sending it to a site."
+  },
+  "mcp_housekeeping_status": {
+    "message": "AI Worker is managing windows opened by the extension. No page is open; this session can only list and close eligible windows."
+  },
+  "vault_uninitialized_status": {
+    "message": "Set up the local password vault to create and save strong passwords here. Passwords never go to AI Worker or the server."
+  },
+  "vault_locked_status": {
+    "message": "The vault is locked."
+  },
+  "vault_unlocked_master_status": {
+    "message": "The vault is open. Its key is removed after 15 minutes of inactivity or when you lock it."
+  },
+  "vault_unlocked_none_status": {
+    "message": "The vault is open without a master phrase. It stays open and does not auto-lock."
+  },
+  "vault_protection_title": {
+    "message": "Vault protection"
+  },
+  "vault_no_master_switch": {
+    "message": "Keep the vault open without a master phrase"
+  },
+  "vault_no_master_warning": {
+    "message": "Anyone using this computer or browser profile can use the saved passwords. The passwords still never leave this browser."
+  },
+  "vault_protection_note": {
+    "message": "Confirmation windows before sending a password to a site remain separate from encryption (unless an existing auto-generate rule skips them)."
+  },
+  "vault_master_phrase_note": {
+    "message": "Set or confirm a master phrase. Saving it will keep the encrypted vault intact and lock it again."
+  },
+  "vault_master_phrase_label": {
+    "message": "Master phrase"
+  },
+  "vault_master_phrase_confirm_label": {
+    "message": "Repeat the master phrase"
+  },
+  "vault_master_phrase_apply": {
+    "message": "Set phrase and lock vault"
+  },
+  "vault_protection_cancel": {
+    "message": "Cancel"
+  },
+  "vault_passphrase_mismatch": {
+    "message": "The master phrases do not match."
+  },
+  "health_browser": {
+    "message": "Browser seen"
+  },
+  "health_worker": {
+    "message": "Extension service worker"
+  },
+  "health_transport": {
+    "message": "Gateway transport"
+  },
+  "health_seen": {
+    "message": "recently"
+  },
+  "health_alive": {
+    "message": "alive"
+  },
+  "health_connected": {
+    "message": "connected"
+  },
+  "health_disconnected": {
+    "message": "disconnected"
+  },
+  "health_stale": {
+    "message": "not recent"
+  },
+  "health_unknown": {
+    "message": "not reported yet"
+  },
+  "pair_section_label": {
+    "message": "Browser connection"
+  },
+  "pair_status_unpaired": {
+    "message": "Browser is not connected to AI Worker"
+  },
+  "pair_status_unpaired_error": {
+    "message": "Not connected: $error$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "pair_status_connected": {
+    "message": "Connected to the server"
+  },
+  "pair_status_connecting": {
+    "message": "Connecting to the server…"
+  },
+  "pair_status_no_connection": {
+    "message": "No connection to the server: $error$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "pair_status_running": {
+    "message": "Task in progress: “$name$”",
+    "placeholders": {
+      "name": {
+        "content": "$1"
+      }
+    }
+  },
+  "pair_status_running_account": {
+    "message": "Account “$account$”: task in progress, “$name$”",
+    "placeholders": {
+      "name": { "content": "$1" },
+      "account": { "content": "$2" }
+    }
+  },
+  "pair_device_name": {
+    "message": "This browser: $name$",
+    "placeholders": {
+      "name": {
+        "content": "$1"
+      }
+    }
+  },
+  "pair_code_label": {
+    "message": "Code from the panel"
+  },
+  "pair_install_button": {
+    "message": "Connect"
+  },
+  "pair_install_hint": {
+    "message": "AI Worker will open a page where you can sign in and confirm this browser."
+  },
+  "pair_manual_summary": {
+    "message": "Enter a code manually"
+  },
+  "pair_manual_button": {
+    "message": "Connect with code"
+  },
+  "pair_panel_link": {
+    "message": "AI Worker panel → AI employee tasks → Browsers → Connect browser"
+  },
+  "pair_code_once": {
+    "message": "The code can be used once. You will not need it after connecting."
+  },
+  "pair_name_label": {
+    "message": "Browser name"
+  },
+  "pair_optional": {
+    "message": "(optional)"
+  },
+  "pair_name_placeholder": {
+    "message": "for example, Olga’s laptop"
+  },
+  "pair_button": {
+    "message": "Connect"
+  },
+  "pair_button_connecting": {
+    "message": "Connecting…"
+  },
+  "pair_forget_error": {
+    "message": "Could not confirm the disconnect. Your pairing is saved; try again when the server is reachable."
+  },
+  "vault_heading": {
+    "message": "Password vault"
+  },
+  "vault_open": {
+    "message": "Open vault"
+  },
+  "health_details": {
+    "message": "Connection details"
+  },
+  "badge_error_label": {
+    "message": "Last error"
+  },
+  "badge_legend_heading": {
+    "message": "What the badges mean"
+  },
+  "badge_legend_permission": {
+    "message": "Site access is needed"
+  },
+  "badge_legend_offline": {
+    "message": "Gray: browser is not paired; orange: server connection is down"
+  },
+  "badge_legend_error": {
+    "message": "The last command, task, or session ended with an error"
+  },
+  "badge_legend_paused": {
+    "message": "At least one AI session is paused"
+  },
+  "badge_legend_ai": {
+    "message": "AI is working; a number means multiple sessions"
+  },
+  "badge_legend_scheduled": {
+    "message": "A browser task is running; its tooltip says whether it is scheduled"
+  },
+  "badge_legend_combined": {
+    "message": "AI and a task are running at the same time"
+  },
+  "badge_legend_idle": {
+    "message": "Connected and idle"
+  },
+  "self_update_notice": {
+    "message": "Version $version$ is available — the extension will reload when its tasks are done",
+    "placeholders": { "version": { "content": "$1" } }
+  },
+  "owner_handoff_help": {
+    "message": "Complete and submit the form yourself. AI Worker will not press submit or solve a CAPTCHA."
+  },
+  "owner_handoff_done": {
+    "message": "Done"
+  },
+  "owner_handoff_skip": {
+    "message": "Skip"
+  }
+}

@@ -1,0 +1,38 @@
+:root { color-scheme: light; font: 15px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #172033; background: #f4f6fb; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { width: min(860px, calc(100% - 32px)); margin: 36px auto 64px; }
+header, .section-heading, .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+h1 { margin: 0 0 18px; font-size: clamp(24px, 4vw, 34px); line-height: 1.2; }
+h2 { margin: 0 0 8px; font-size: 19px; }
+p { margin: 4px 0 14px; }
+.eyebrow { margin: 0 0 6px; color: #59647b; font-size: 11px; font-weight: 700; letter-spacing: .12em; }
+.warning { padding: 14px 16px; border: 1px solid #e9c46a; border-radius: 10px; background: #fff8df; }
+.status { min-height: 24px; color: #315c3b; }
+.error { color: #a12622; background: #fff0ef; border-radius: 8px; padding: 10px 12px; }
+.card { margin: 16px 0; padding: 20px; border: 1px solid #dce2ed; border-radius: 12px; background: #fff; box-shadow: 0 3px 14px #1720330a; }
+form { display: grid; gap: 12px; }
+label { display: grid; gap: 5px; font-weight: 600; }
+input:not([type=checkbox]), select { width: 100%; min-height: 42px; border: 1px solid #bbc5d5; border-radius: 7px; padding: 8px 10px; background: #fff; color: inherit; font: inherit; }
+input[type=checkbox] { width: 17px; height: 17px; vertical-align: middle; }
+.checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+.checks label { display: block; font-weight: 400; }
+.button { min-height: 40px; padding: 8px 14px; border: 1px solid transparent; border-radius: 7px; font: inherit; font-weight: 650; cursor: pointer; }
+.button:disabled { opacity: .6; cursor: wait; }
+.primary { color: white; background: #4c1d95; }
+.secondary { color: #30234d; border-color: #cfc5df; background: #faf8ff; }
+.danger { color: #942b28; border-color: #e5b8b6; background: #fff6f5; }
+.entries { display: grid; gap: 10px; }
+.entry { padding: 14px; border: 1px solid #e1e5ed; border-radius: 9px; }
+.entry-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.entry strong { display: block; }
+.entry code { display: block; overflow-wrap: anywhere; }
+.muted { color: #68738a; font-size: 13px; }
+.backup-row { justify-content: flex-start; flex-wrap: wrap; margin-top: 14px; }
+.revealed { margin-top: 10px; padding: 8px 10px; background: #fff8df; border-radius: 6px; user-select: all; }
+@media (max-width: 560px) { main { width: min(100% - 20px, 860px); margin-top: 18px; } .card { padding: 15px; } .section-heading, header { align-items: flex-start; } .checks { grid-template-columns: 1fr; } }
+
+/* the owner, 23.10.2026: two fields of the create form side by side when there is room */
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 560px) { .row2 { grid-template-columns: 1fr; } }
+.check-wide { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; }

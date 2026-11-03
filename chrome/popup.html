@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Worker — задания в браузере</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="wrap">
+    <header class="head">
+      <img src="icons/icon-32.png" width="24" height="24" alt="">
+      <h1>AI Worker</h1>
+    </header>
+
+    <section id="connection" class="connection" aria-label="Подключение браузера" data-i18n-aria-label="pair_section_label">
+      <p class="status" id="status" role="status" aria-live="polite">Загрузка…</p>
+      <p class="error" id="badge-error" role="alert" hidden></p>
+      <p class="update-notice" id="self-update-notice" role="status" aria-live="polite" hidden></p>
+
+      <section id="pair" hidden>
+        <button type="button" class="btn primary" id="connect-install-btn" data-i18n="pair_install_button">Подключить</button>
+        <p class="error" id="connect-install-error" role="alert" hidden></p>
+        <p class="note" data-i18n="pair_install_hint">Откроется страница AI Worker для входа и подтверждения подключения.</p>
+        <details style="margin-top:12px">
+          <summary data-i18n="pair_manual_summary">Ввести код вручную</summary>
+        <form id="pair-form" novalidate>
+          <label for="code" data-i18n="pair_code_label">Код из панели</label>
+          <input id="code" name="code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="64" aria-describedby="code-hint code-once">
+          <a class="hint" id="code-hint" href="https://kra.name/app/panel/browsers" target="_blank" rel="noopener" data-i18n="pair_panel_link">Панель AI Worker → Задания ИИ-сотрудникам → Браузеры → Подключить браузер</a>
+          <p class="note" id="code-once" data-i18n="pair_code_once">Код одноразовый — после подключения он больше не нужен.</p>
+          <label for="name"><span data-i18n="pair_name_label">Название браузера</span> <span class="opt" data-i18n="pair_optional">(необязательно)</span></label>
+          <input id="name" name="name" type="text" autocomplete="off" maxlength="80" placeholder="например, Ноутбук Ольги" data-i18n-placeholder="pair_name_placeholder">
+          <button type="submit" class="btn primary" id="pair-btn" data-i18n="pair_manual_button">Подключить по коду</button>
+          <p class="error" id="pair-error" role="alert" hidden></p>
+        </form>
+        </details>
+      </section>
+
+      <section id="paired" hidden>
+        <p class="device" id="device"></p>
+        <section id="owner-handoff" class="perm perm--warn" hidden aria-live="assertive">
+          <strong id="owner-handoff-title">Завершите регистрацию</strong>
+          <p data-i18n="owner_handoff_help">Заполните форму и отправьте её сами. AI Worker не нажимает кнопку отправки и не проходит CAPTCHA.</p>
+          <div class="row">
+            <button type="button" class="btn primary" id="owner-handoff-done" data-i18n="owner_handoff_done">Готово</button>
+            <button type="button" class="btn" id="owner-handoff-skip" data-i18n="owner_handoff_skip">Пропустить</button>
+          </div>
+          <p class="error" id="owner-handoff-error" role="alert" hidden></p>
+        </section>
+        <details class="health" aria-label="Состояние браузера и подключения">
+          <summary data-i18n="health_details">Подробнее о подключении</summary>
+          <div>
+            <p id="health-browser"></p>
+            <p id="health-worker"></p>
+            <p id="health-transport"></p>
+          </div>
+        </details>
+        <div id="perm" class="perm perm--warn" hidden>
+          <p id="perm-text"></p>
+          <button type="button" class="btn primary" id="perm-btn">Разрешить доступ к сайтам</button>
+        </div>
+        <div id="allsites" class="perm perm--all" hidden>
+          <p>Разрешите расширению доступ к сайтам сразу — тогда задания не будут ждать разрешения для каждого нового сайта. Расширение открывает только сайты ваших заданий.</p>
+          <button type="button" class="btn primary" id="allsites-btn">Разрешить доступ к сайтам</button>
+        </div>
+        <section id="mcp" class="perm" hidden>
+          <strong>Сеансы браузера ИИ</strong>
+          <div id="mcp-list" class="mcp-list"></div>
+          <p class="error" id="mcp-error" role="alert" hidden></p>
+        </section>
+        <section id="password-confirmations" class="perm" hidden>
+          <strong>Подтверждение пароля</strong>
+          <ul id="password-confirmation-list" class="handovers"></ul>
+        </section>
+        <div id="handover" class="perm" hidden>
+          <p id="handover-text">Чтобы ИИ мог работать именно в этой вкладке вместе с вами — передайте её.</p>
+          <div class="duration" id="handover-duration">
+            <label for="handover-min">На сколько передать</label>
+            <div class="row">
+              <select id="handover-min"></select>
+              <input id="handover-custom" type="number" min="5" max="1440" step="5" inputmode="numeric" aria-label="Своё время, минут" hidden>
+            </div>
+            <label class="check"><input type="checkbox" id="handover-default"> Предлагать этот срок по умолчанию</label>
+            <p class="hint" id="handover-hint"></p>
+          </div>
+          <button type="button" class="btn primary" id="handover-btn">Передать эту вкладку ИИ</button>
+          <ul class="handovers" id="handover-list"></ul>
+          <p class="error" id="handover-error" role="alert" hidden></p>
+        </div>
+        <button type="button" class="btn danger" id="stop-btn" hidden>Остановить</button>
+        <button type="button" class="btn" id="reconnect-btn" hidden>Подключиться снова</button>
+        <div class="forget">
+          <button type="button" class="btn link" id="forget-btn">Отключить этот браузер</button>
+          <div id="forget-confirm" hidden>
+            <p>Браузер перестанет получать задания. Подключить снова можно новым кодом из панели.</p>
+            <div class="row">
+              <button type="button" class="btn danger" id="forget-yes">Отключить</button>
+              <button type="button" class="btn" id="forget-no">Отмена</button>
+            </div>
+            <p class="error" id="forget-error" role="alert" hidden></p>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <details class="badge-legend">
+      <summary data-i18n="badge_legend_heading">Что означают значки</summary>
+      <ul>
+        <li><code>!</code><span data-i18n="badge_legend_permission">Нужен доступ к сайтам</span></li>
+        <li><code>OFF</code><span data-i18n="badge_legend_offline">Серый — браузер не привязан; оранжевый — нет связи с сервером</span></li>
+        <li><code>ERR</code><span data-i18n="badge_legend_error">Последняя команда, задание или сеанс завершились ошибкой</span></li>
+        <li><code>II</code><span data-i18n="badge_legend_paused">Есть сеанс ИИ на паузе</span></li>
+        <li><code>AI</code><span data-i18n="badge_legend_ai">ИИ работает; число означает несколько сеансов</span></li>
+        <li><code>▶</code><span data-i18n="badge_legend_scheduled">Выполняется задание по расписанию</span></li>
+        <li><code>AI▶</code><span data-i18n="badge_legend_combined">Одновременно работают ИИ и задание</span></li>
+        <li><code> </code><span data-i18n="badge_legend_idle">Подключено и простаивает</span></li>
+      </ul>
+    </details>
+
+    <section id="vault-section" class="vault-section">
+      <h2 data-i18n="vault_heading">Хранилище паролей</h2>
+      <button type="button" class="btn" id="vault-button"><span id="vault-mark" class="vault-mark" aria-hidden="true"></span> <span data-i18n="vault_open">Открыть хранилище</span> <span id="vault-state" class="vault-state"></span></button>
+    </section>
+  </main>
+  <script type="module" src="popup.mjs"></script>
+</body>
+</html>

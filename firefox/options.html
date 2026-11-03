@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Хранилище паролей AI Worker</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div><p class="eyebrow">AI WORKER · РАСШИРЕНИЕ</p><h1>Локальное хранилище паролей</h1></div>
+      <button id="lock" class="button secondary" type="button" hidden>Заблокировать</button>
+    </header>
+    <p class="warning"><strong>Хранилище хранится только в этом браузере и зашифровано.</strong> Если мастер-фраза потеряна, восстановить записи невозможно. Секреты не отправляются в AI Worker и не попадают в копию в открытом виде.</p>
+    <p id="status" role="status" class="status"></p>
+    <p id="write-only-note" class="muted" hidden></p>
+    <p id="error" role="alert" class="error" hidden></p>
+
+    <section class="card">
+      <h2>Сеансы MCP</h2>
+      <p class="muted">Максимум одновременных сеансов в этом браузере. Переданная вкладка занимает один сеанс; остальные задания и сеансы используют свои вкладки.</p>
+      <label>Лимит одновременных сеансов
+        <select id="mcp-session-cap"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select>
+      </label>
+      <p id="mcp-session-cap-status" role="status" class="muted"></p>
+    </section>
+
+    <section id="create-box" class="card" hidden>
+      <h2>Создать хранилище</h2>
+      <p>Придумайте мастер-фразу (не меньше 6 символов) и сохраните её отдельно.</p>
+      <form id="create-form">
+        <div class="row2">
+          <label>Мастер-фраза <input id="create-pass" type="password" autocomplete="new-password" minlength="6" required></label>
+          <label>Повторите мастер-фразу <input id="create-pass-again" type="password" autocomplete="new-password" minlength="6" required></label>
+        </div>
+        <button class="button primary">Создать и открыть</button>
+      </form>
+    </section>
+
+    <section id="unlock-box" class="card" hidden>
+      <h2>Открыть хранилище</h2>
+      <form id="unlock-form">
+        <label>Мастер-фраза <input id="unlock-pass" type="password" autocomplete="current-password" required></label>
+        <button class="button primary">Разблокировать</button>
+      </form>
+    </section>
+
+    <div id="vault-box" hidden>
+      <section class="card" hidden aria-hidden="true">
+        <select id="active-profile"></select><button id="profile-add" type="button"></button><button id="profile-rename" type="button"></button><button id="profile-delete" type="button"></button>
+      </section>
+
+      <section class="card">
+        <h2>Пароль для нового сайта</h2>
+        <form id="password-mode-form">
+          <label>Способ создания пароля
+            <select id="password-mode">
+              <option value="unique">Уникальный случайный пароль для каждого сайта (сохраняется автоматически)</option>
+              <option value="preset">Мой заранее заданный пароль</option>
+            </select>
+          </label>
+          <label id="shared-password-label" hidden>Заранее заданный пароль
+            <input id="shared-password" type="password" autocomplete="new-password" maxlength="1024">
+          </label>
+          <p id="shared-password-warning" class="warning" hidden>Один пароль на многих сайтах повышает риск: утечка с одного сайта позволит войти на другие. Значение хранится внутри зашифрованного хранилища этого браузера.</p>
+          <button class="button secondary">Сохранить способ</button>
+        </form>
+        <label class="check"><input id="password-confirm" type="checkbox"> Спрашивать меня перед вводом пароля на сайте</label>
+        <p class="muted">По умолчанию выключено: во вкладке, которую вы передали ИИ, он сам создаёт пароль, сохраняет его здесь и вводит в поле — без окон подтверждения. Кнопки регистрации и отправки форм это не нажимает.</p>
+      </section>
+
+      <section class="card">
+        <h2>Записи</h2>
+        <div id="entries" class="entries"></div>
+        <p id="empty-entries" class="muted" hidden>Записей пока нет. Пароль создаётся при подтверждённом заполнении формы регистрации.</p>
+      </section>
+
+      <section class="card">
+        <h2>Правила генерации</h2>
+        <form id="policy-form">
+          <label>Длина <input id="policy-length" type="number" min="8" max="64" value="20" required></label>
+          <div class="checks">
+            <label><input id="policy-lower" type="checkbox" checked> Строчные буквы</label>
+            <label><input id="policy-upper" type="checkbox" checked> Заглавные буквы</label>
+            <label><input id="policy-digits" type="checkbox" checked> Цифры</label>
+            <label><input id="policy-symbols" type="checkbox" checked> Специальные символы</label>
+          </div>
+          <label class="check-wide"><input id="auto-generate" type="checkbox"> <span id="auto-generate-copy"></span></label>
+          <button class="button secondary">Сохранить правила</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2 id="protection-title"></h2>
+        <label class="check-wide"><input id="no-master" type="checkbox" role="switch"><span id="no-master-label"></span></label>
+        <p id="no-master-warning" class="warning"></p>
+        <p id="protection-note" class="muted"></p>
+        <form id="master-phrase-form" hidden>
+          <p id="master-phrase-note" class="muted"></p>
+          <div class="row2">
+            <label><span id="master-phrase-label"></span><input id="protection-pass" type="password" autocomplete="new-password" minlength="6" required></label>
+            <label><span id="master-phrase-confirm-label"></span><input id="protection-pass-again" type="password" autocomplete="new-password" minlength="6" required></label>
+          </div>
+          <div class="row">
+            <button id="protection-save" class="button primary"></button>
+            <button id="protection-cancel" class="button secondary" type="button"></button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2>Мастер-фраза и копия</h2>
+        <form id="change-pass-form">
+          <div class="row2">
+            <label>Текущая мастер-фраза <input id="old-pass" type="password" autocomplete="current-password" required></label>
+            <label>Новая мастер-фраза <input id="new-pass" type="password" autocomplete="new-password" minlength="6" required></label>
+          </div>
+          <button class="button secondary">Сменить мастер-фразу</button>
+        </form>
+        <div class="row backup-row">
+          <button id="export" class="button secondary" type="button">Сохранить копию в файл</button>
+          <button id="pick-import" class="button secondary" type="button">Выбрать зашифрованную копию</button>
+          <input id="import-file" type="file" accept="application/json,.json" hidden>
+        </div>
+        <label id="import-pass-label" hidden>Мастер-фраза копии <input id="import-pass" type="password" autocomplete="current-password"></label>
+        <button id="import" class="button primary" type="button" hidden>Импортировать и заменить хранилище</button>
+        <p class="muted">Копия тоже зашифрована. Для восстановления потребуется мастер-фраза, с которой её сохранили.</p>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="options.mjs"></script>
+</body>
+</html>
