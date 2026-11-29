@@ -1,6 +1,8 @@
 // A local, extension-owned confirmation window; no page script or MCP caller can answer it.
+import { visibleFrameOrigin } from "./confirmation-origin.mjs";
+
 export class PasswordConfirmations {
-  constructor({ ext, crypto = globalThis.crypto, timeoutMs = 30000 } = {}) {
+  constructor({ ext, crypto = globalThis.crypto, timeoutMs = 60000 } = {}) {
     this.ext = ext; this.crypto = crypto; this.timeoutMs = timeoutMs; this.pendingRequests = new Map(); this.onChange = () => {};
     this.onWindowRemoved = (id) => {
       const p = [...this.pendingRequests.values()].find((x) => x.windowId === id);
@@ -18,10 +20,11 @@ export class PasswordConfirmations {
   changed() { try { this.onChange(); } catch {} }
   async ask(details) {
     if (!this.ext.windows?.create) return { confirmed: false, code: "confirm_window_failed", confirm_shown: false, shown_at: null };
-    const nonce = this.nonce(), timeout = Math.min(this.timeoutMs, Number(details.timeout_ms) || this.timeoutMs);
+    const nonce = this.nonce(), requestedTimeout = Number(details.timeout_ms) || this.timeoutMs;
+    const timeout = Math.max(Math.min(60000, this.timeoutMs), Math.min(120000, requestedTimeout));
     let resolve;
     const result = new Promise((r) => { resolve = r; });
-    const item = { nonce, details: { ...details }, resolve, windowId: null, shownAt: null, timer: null, expiresAt: Date.now() + timeout, done: false };
+    const item = { nonce, details: { ...details }, resolve, windowId: null, shownAt: null, timer: null, timeoutMs: timeout, expiresAt: Date.now() + timeout, done: false };
     this.pendingRequests.set(nonce, item); this.changed();
     item.timer = setTimeout(() => this.finish(item, { confirmed: false, code: item.shownAt ? "confirmation_timeout" : "confirm_window_failed", confirm_shown: !!item.shownAt, shown_at: item.shownAt }), timeout);
     await Promise.resolve(details.onPending?.({ confirm_shown: false, expires_at: new Date(item.expiresAt).toISOString() })).catch(() => {});
@@ -37,9 +40,15 @@ export class PasswordConfirmations {
     }
     if (!this.ext.windows?.create) return false;
     try {
-      const w = await this.ext.windows.create({ url: `${this.ext.runtime.getURL("confirm.html")}#${p.nonce}`, type: "popup", focused: true, width: 460, height: 580 });
+      const w = await this.ext.windows.create({ url: `${this.ext.runtime.getURL("confirm.html")}#${p.nonce}`, type: "popup", focused: true, width: 460, height: 700 });
       if (w?.id == null) return false;
-      p.windowId = w.id; p.shownAt ||= new Date().toISOString(); this.changed();
+      p.windowId = w.id;
+      if (!p.shownAt) {
+        p.shownAt = new Date().toISOString(); p.expiresAt = Date.now() + p.timeoutMs;
+        clearTimeout(p.timer);
+        p.timer = setTimeout(() => this.finish(p, { confirmed: false, code: "confirmation_timeout", confirm_shown: true, shown_at: p.shownAt }), p.timeoutMs);
+      }
+      this.changed();
       await Promise.resolve(p.details.onShown?.({ confirm_shown: true, shown_at: p.shownAt, expires_at: new Date(p.expiresAt).toISOString() })).catch(() => {});
       return true;
     } catch { return false; }
@@ -52,8 +61,17 @@ export class PasswordConfirmations {
   get(nonce, sender) {
     if (!this.isConfirmPage(sender)) return null;
     const p = this.pendingRequests.get(`${nonce || ""}`); if (!p || p.done || !this.fromItsWindow(p, sender)) return null;
+    if (Date.now() >= p.expiresAt) { this.finish(p, { confirmed: false, code: "confirmation_timeout", confirm_shown: !!p.shownAt, shown_at: p.shownAt }); return null; }
     const d = p.details;
-    return { action: d.action, top_origin: d.top_origin || "", frame_origin: d.frame_origin || "", account: d.account || "", label: d.label || "",
+    const passwordAction = ["password_fill", "password_fill_auto", "password_generate_fill"].includes(d.action);
+    const operations = ["click", "fill", "select", "keypress", "upload"];
+    const frameOrigin = visibleFrameOrigin(d.frame_origin, d.top_origin);
+    return { action: d.action, top_origin: d.top_origin || "", account: passwordAction ? d.account || "" : "", label: d.label || "",
+      ...(frameOrigin ? { frame_origin: frameOrigin } : {}),
+      requester: d.requester === "support_admin" ? "support_admin" : "aiworker",
+      operation: operations.includes(d.operation) ? d.operation : "", target: typeof d.target === "string" ? d.target.slice(0, 200) : "",
+      value: typeof d.value === "string" ? d.value.slice(0, 240) : "", key: typeof d.key === "string" ? d.key.slice(0, 40) : "",
+      file_name: typeof d.file_name === "string" ? d.file_name.slice(0, 160) : "", submits_post: d.submits_post === true,
       password_mode: d.password_mode || "", confirm_shown: !!p.shownAt, shown_at: p.shownAt,
       tabs: Array.isArray(d.tabs) ? d.tabs.slice(0, 10).map((t) => ({ origin: typeof t.origin === "string" ? t.origin.slice(0, 300) : "", human_modified: t.human_modified === true, unsaved_form_data: t.unsaved_form_data === true })) : [],
       expires_in_ms: Math.max(0, p.expiresAt - Date.now()) };
@@ -61,6 +79,7 @@ export class PasswordConfirmations {
   respond({ nonce, decision, account, label, trusted }, sender) {
     if (!this.isConfirmPage(sender) || trusted !== true) return false;
     const p = this.pendingRequests.get(`${nonce || ""}`); if (!p || p.done || !this.fromItsWindow(p, sender)) return false;
+    if (Date.now() >= p.expiresAt) { this.finish(p, { confirmed: false, code: "confirmation_timeout", confirm_shown: !!p.shownAt, shown_at: p.shownAt }); return false; }
     if (decision === "cancel") { this.finish(p, { confirmed: false, code: "owner_cancelled", confirm_shown: !!p.shownAt, shown_at: p.shownAt }); return true; }
     if (decision !== "confirm") return false;
     const data = p.details.action === "password_generate_fill"

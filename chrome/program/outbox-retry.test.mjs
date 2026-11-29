@@ -34,3 +34,28 @@ test("a failed-send detail is carried unchanged through the durable sent event",
   assert.deepEqual(body.detail, detail);
   assert.equal(body.outcome, "not_sent");
 });
+
+test("an interrupted send is recovered as unknown, never as not_sent", async () => {
+  const store = new MemoryStore();
+  await store.put("r43-i1", { type: "intent", task_id: 7, run_id: 43, seq: 1, key: "project-9", state: "started", at: Date.now() });
+  let body = null;
+  const box = new Outbox({ store, post: async (_route, payload) => { body = payload; return { ok: true }; } });
+
+  await box.recover();
+
+  assert.equal(body.outcome, "unknown");
+  assert.notEqual(body.outcome, "not_sent");
+  assert.deepEqual(await box.pending(), []);
+});
+
+test("the last confirmed form text survives a restart between submit and the item report", async () => {
+  const store = new MemoryStore(), sent = [];
+  const box = new Outbox({ store, post: async (_route, body) => { sent.push(body); return { ok: true }; } });
+  const journal = box.forRun({ task_id: 8, run_id: 43, attempt: "attempt-published-text" });
+  await journal.done({ seq: 1, key: "x-post-1", published_text: "The exact post text typed into the composer." });
+
+  await box.recover();
+
+  assert.equal(sent[0].outcome, "sent");
+  assert.equal(sent[0].detail.published_text, "The exact post text typed into the composer.");
+});

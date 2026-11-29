@@ -1,18 +1,22 @@
+import { tabRemovalReason } from "./tab-removals.mjs";
+import { showAiWindowOnTop } from "./window-preferences.mjs";
+const closedTabMessage = (id) => { const why = tabRemovalReason(id); return `вкладку задания закрыли в браузере (${why || `вкладка ${id} не найдена, закрытия не было`})`; };
 // The page driver of the browser extension (ADR 098, stage 5): the same contract as the node's Playwright driver
 // (runtime/shared/program/DRIVER.md), done with the WebExtension API in the client's own browser. Tabs and navigation are
 // chrome.tabs / browser.tabs; everything inside a page is scripting.executeScript with the package's own functions —
 // program/page-lib.js (page-functions.mjs of the shared core + page-helpers.js) is injected once per document, then each
 // call is executeScript({ func: callInPage, args }) — never code from the server, never eval or a string of code.
 //
-// The task works in its own tabs: created inactive (the user's tabs and focus are not touched), «open tab» stacks them,
-// popups the site opens from them are the task's too; closeAll() removes every one at the end of a run or on «Остановить».
+// The task normally works in its own inactive tabs. Registration tasks may adopt one owner-handed tab; that tab remains
+// open after the run while task-created tabs and popups close with it.
 // Input is synthetic (DRIVER.md «частично»): element.click() after scrollIntoView, typing by character through the native
 // setter + input events with the shared Pacing between characters, Enter submits the field's form. A screenshot exists only
 // while the task tab is the visible tab of a focused window (tabs.captureVisibleTab).
 
+import { captureVisibleTaskTab } from "./visible-tab-capture.mjs";
 import { Pacing, rand, clamp, logNormal, sleep } from "./program/pacing.mjs";
 import { toBase64 } from "./program/values.mjs";
-import { StepError, FatalError } from "./program/errors.mjs";
+import { StepError, FatalError, requireAbsoluteHttpUrl } from "./program/errors.mjs";
 
 export const PAGE_LIB = "program/page-lib.js";
 const XPATH = /^(xpath=|\/\/)/;
@@ -21,7 +25,13 @@ const XPATH = /^(xpath=|\/\/)/;
 // a CSS attribute selector such as [role=listitem] or [data-text=x] is plain CSS)
 export const PW_ONLY = /(^|[\s,(])(text|css|id|role|data-testid|internal:[a-z-]+)=|:has-text\(|:text(-is|-matches)?\(|:visible\b|>>|:nth-match\(|:right-of\(|:left-of\(|:above\(|:below\(|:near\(/;
 // page ops that act: sent once, never replayed in the next document (call)
-const ACTS = new Set(["click", "press", "select", "clear", "dismissRound", "uploadFile", "uploadFiles"]);
+const ACTS = new Set(["click", "press", "select", "clear", "uploadFile", "uploadFiles", "uploadBegin", "uploadChunk", "uploadFinish", "uploadCancel"]);
+export const MAX_TASK_TABS = 2;
+// A browser API call (tabs.get, tabs.create …) normally answers in milliseconds. Under memory pressure or behind a modal
+// browser dialog Edge left such a promise pending for good, and the run with it (device 4, runs 35764/35767, 24.11.2026).
+export const BROWSER_CALL_MS = 30000;
+// a page timer that fired this much later than due: the computer slept, the page never had its time
+const SLEPT_MS = 15000;
 
 /** Runs in the page (serialized by the browser, so self-contained): the injected library, or «not there yet». */
 export function callInPage(op, arg) { const lib = globalThis.__aiwPage; return lib ? lib.run(op, arg) : { missing: true }; }
@@ -30,7 +40,6 @@ export function checkSelector(sel) {
   if (typeof sel === "string" && !XPATH.test(sel) && PW_ONLY.test(sel)) throw new FatalError(`селектор «${sel.slice(0, 120)}» понимает только браузер сервера (Playwright: text=, :has-text(), :visible, >>, :nth-match()); в браузере клиента — CSS или XPath (// или xpath=)`);
   return sel;
 }
-
 /** A failure of the browser, not of the script (DRIVER.md «Ошибки»): the core retries and never sends it to repair. */
 export function envError(m) { const e = new Error(m); e.code = "ENVIRONMENT"; return e; }
 /** «Остановить» / the core closed the run: «try» of a program never catches it (the code is in its pass-through list). */
@@ -55,46 +64,111 @@ export class WebExtDriver {
    * ext: the WebExtension API (browser ?? chrome); human: the run's Pacing (Human above, so a stop ends its waits);
    * fetch: the service worker's fetch (requests with the browser's cookies for the task's sites); signal: the run's abort.
    */
-  constructor({ ext, human, fetch: f = globalThis.fetch?.bind(globalThis), signal = null, windowId = null, noPost = false, uploadFile = null, onPermission = null } = {}) {
+  constructor({ ext, human, fetch: f = globalThis.fetch?.bind(globalThis), signal = null, windowId = null, noPost = false, uploadFile = null, onPermission = null, setupMaster = null, pageTimeoutMs = 30000, pageRetryDelayMs = 250, browserCallMs = BROWSER_CALL_MS } = {}) {
     this.x = ext; this.human = human || new Human({ signal }); this.fetch = f; this.signal = signal; this.windowId = windowId;
+    this.setupMaster = setupMaster;
     // writing the scenario and a test run: no form of the client's site is posted (the node aborts such navigations in
     // page.route; here every document of the task tab gets a submit guard, see guardPost in page-helpers.js)
     this.noPost = !!noPost; this.uploadFile = uploadFile; this.onPermission = onPermission;
-    this.tabId = null; this.tabs = []; this.own = new Set(); this.status = new Map();
+    this.pageTimeoutMs = Math.max(1, Number(pageTimeoutMs) || 30000); this.pageRetryDelayMs = Math.max(0, Number(pageRetryDelayMs) || 0); this.browserCallMs = Math.max(1, Number(browserCallMs) || BROWSER_CALL_MS); this.pageAnsweredAt = 0; this.closed = false; this.pageCalls = 0; this.uploadSequence = 0; this.uploadTransfers = new Map();
+    this.tabId = null; this.recoveredTabId = null; this.stalledRecoveryCount = 0; this.tabs = []; this.own = new Set(); this.preserve = new Set(); this.status = new Map(); this.openedAt = new Map(); this.tabsOpenedByExtension = 0;
     this.onUpdated = (id, info) => { if (this.own.has(id) && info.status) this.status.set(id, { s: info.status, at: Date.now() }); };
     // a popup or a target=_blank link the site opened from a task tab is the task's: closed with the others at the end
-    this.onCreated = (tab) => { if (tab.openerTabId != null && this.own.has(tab.openerTabId)) this.own.add(tab.id); };
-    this.onRemoved = (id) => { if (id === this.tabId) this.gone = true; };
+    this.onCreated = (tab) => {
+      if (tab.openerTabId == null || !this.own.has(tab.openerTabId)) return;
+      if (this.own.size >= MAX_TASK_TABS) { Promise.resolve(this.x.tabs.remove(tab.id)).catch(() => {}); return; }
+      this.own.add(tab.id); this.openedAt.set(tab.id, Date.now()); Promise.resolve(this.onTab?.(tab.id, this.tabTelemetry(), this.openedAt.get(tab.id))).catch(() => {});
+    };
+    this.onRemoved = (id) => {
+      this.openedAt.delete(id); this.own.delete(id); this.tabs = this.tabs.filter((tabId) => tabId !== id);
+      if (id === this.tabId) this.gone = true;
+      Promise.resolve(this.onTabRemoved?.(id, this.tabTelemetry())).catch(() => {});
+    };
     this.x.tabs.onUpdated.addListener(this.onUpdated); this.x.tabs.onCreated?.addListener(this.onCreated); this.x.tabs.onRemoved.addListener(this.onRemoved);
   }
 
   get tab() { return this.tabId; }
   get depth() { return this.tabs.length; }
+  tabTelemetry(now = Date.now()) { return { tabs_opened_by_extension: this.tabsOpenedByExtension, tabs_open_count: this.own.size,
+    tabs_oldest_age_ms: this.openedAt.size ? Math.max(0, now - Math.min(...this.openedAt.values())) : 0 }; }
   checkAbort() { if (this.signal?.aborted) throw stopError(this.signal.reason?.message || `${this.signal.reason || ""}` || undefined); }
 
-  /** The run's first tab: inactive, in the last focused normal window (the user's current tab stays in front). */
-  async open() { this.tabId = await this.createTab(); return this.tabId; }
-  async createTab() {
+  /** A browser API promise that never answers ends as an environment error instead of holding the run for ever. */
+  async browserCall(promise, what, ms = this.browserCallMs) {
+    let timer;
+    try {
+      return await Promise.race([Promise.resolve(promise), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(envError(`браузер не ответил за ${Math.round(ms / 1000)} с (${what})`)), ms);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
+  /** The run's first tab: setup masters are visible; normal automation tabs stay inactive. */
+  async open(adoptedTabId = null) {
+    if (adoptedTabId == null) { this.tabId = await this.createTab(); return this.tabId; }
     this.checkAbort();
-    const opts = { url: "about:blank", active: false };
+    let tab;
+    try { tab = await this.x.tabs.get(adoptedTabId); } catch { throw envError("переданная владельцем вкладка закрыта"); }
+    if (!/^https?:\/\//i.test(tab.url || "") || !Number.isInteger(tab.id)) throw envError("переданная владельцем вкладка больше не открыта на сайте");
+    this.tabId = tab.id; this.windowId = tab.windowId; this.own.add(tab.id); this.preserve.add(tab.id);
+    await Promise.resolve(this.x.tabs.update(tab.id, { active: true })).catch(() => {});
+    if (await showAiWindowOnTop(this.x) && tab.windowId != null) await Promise.resolve(this.x.windows?.update?.(tab.windowId, { focused: true })).catch(() => {});
+    return this.tabId;
+  }
+  async createTab(url = null) {
+    this.checkAbort();
+    if (this.own.size >= MAX_TASK_TABS) throw envError(`задание уже использует максимум ${MAX_TASK_TABS} фоновых вкладок`);
+    const opts = { active: this.setupMaster === "stripe" };
+    if (url != null) opts.url = requireAbsoluteHttpUrl(url);
     if (this.windowId != null) opts.windowId = this.windowId;
-    const tab = await this.x.tabs.create(opts);
-    this.own.add(tab.id); this.windowId ??= tab.windowId;
+    const creating = Promise.resolve(this.x.tabs.create(opts));
+    let tab, late = false;
+    // a tab the browser creates after the run gave up (or ended) is nobody's: closed, never left behind
+    creating.then((t) => { if (late || this.closed) Promise.resolve(this.x.tabs.remove(t.id)).catch(() => {}); }, () => {});
+    try { tab = await this.browserCall(creating, "открытие вкладки"); } catch (e) { late = true; throw e; }
+    if (this.closed) throw stopError(this.signal?.reason?.message || `${this.signal?.reason || ""}` || undefined);
+    this.own.add(tab.id); this.openedAt.set(tab.id, Date.now()); this.tabsOpenedByExtension++; this.windowId ??= tab.windowId;
+    await Promise.resolve(this.onTab?.(tab.id, this.tabTelemetry(), this.openedAt.get(tab.id))).catch(() => {});
     // Chrome may discard a background tab under memory pressure: not the task's (Firefox has no such option)
     await Promise.resolve(this.x.tabs.update(tab.id, { autoDiscardable: false })).catch(() => {});
     return tab.id;
   }
   /** Every tab of the run: its own, «open tab» ones and popups the site opened from them. */
   async closeAll() {
-    const ids = [...this.own]; this.own.clear(); this.tabs = [];
-    for (const id of ids) await Promise.resolve(this.x.tabs.remove(id)).catch(() => {});
+    this.closed = true;
+    const ids = [...this.own].filter((id) => !this.preserve.has(id)); this.own.clear(); this.preserve.clear(); this.tabs = [];
+    await Promise.all(ids.map((id) => this.browserCall(this.x.tabs.remove(id), "закрытие вкладки", Math.min(5000, this.browserCallMs)).catch(() => {})));
+    this.openedAt.clear();
     this.x.tabs.onUpdated.removeListener(this.onUpdated); this.x.tabs.onCreated?.removeListener(this.onCreated); this.x.tabs.onRemoved.removeListener(this.onRemoved);
   }
 
   async tabInfo() {
     this.checkAbort();
     if (this.tabId == null) await this.open();
-    try { return await this.x.tabs.get(this.tabId); } catch (e) { throw envError("вкладку задания закрыли в браузере"); }
+    try { return await this.browserCall(this.x.tabs.get(this.tabId), "чтение вкладки"); }
+    catch (e) { if (e?.code === "ENVIRONMENT") throw e; throw envError(closedTabMessage(this.tabId)); }
+  }
+  async highlight(selector) {
+    if (!selector) return false;
+    checkSelector(selector);
+    const result = await this.script({ target: { tabId: this.tabId }, func: (sel) => {
+      document.getElementById("__aiw_await_user_highlight")?.remove();
+      let element = null;
+      try { element = sel.startsWith("xpath=") || sel.startsWith("//")
+        ? document.evaluate(sel.replace(/^xpath=/, ""), document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue
+        : document.querySelector(sel); } catch { return false; }
+      if (!element) return false;
+      element.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+      const rect = element.getBoundingClientRect(), mark = document.createElement("div");
+      mark.id = "__aiw_await_user_highlight";
+      Object.assign(mark.style, { position: "fixed", zIndex: "2147483647", pointerEvents: "none", left: `${Math.max(0, rect.left - 4)}px`, top: `${Math.max(0, rect.top - 4)}px`, width: `${rect.width + 8}px`, height: `${rect.height + 8}px`, border: "3px solid #f97316", borderRadius: "5px", boxShadow: "0 0 0 3px rgba(249,115,22,.25)" });
+      document.documentElement.append(mark); return true;
+    }, args: [selector] }).catch(() => null);
+    return Boolean(Array.isArray(result) ? result[0]?.result : result);
+  }
+  async clearHighlight() {
+    if (!Number.isInteger(this.tabId)) return;
+    await this.script({ target: { tabId: this.tabId }, func: () => document.getElementById("__aiw_await_user_highlight")?.remove() }).catch(() => {});
   }
 
   // ── navigation ──
@@ -102,22 +176,53 @@ export class WebExtDriver {
   async title() { return (await this.tabInfo()).title || ""; }
 
   /** Waits for the tab's «complete» after `start` (tabs.onUpdated): the extension's domcontentloaded. */
-  async navigate(start, timeout, { quiet = false } = {}) {
+  async navigate(start, timeout, { quiet = false, url = null } = {}) {
+    if (url != null) url = requireAbsoluteHttpUrl(url);
     await this.tabInfo();
     const id = this.tabId, x = this.x;
     let done, fail, timer;
     const p = new Promise((res, rej) => { done = res; fail = rej; });
     const upd = (tid, info) => { if (tid === id && info.status === "complete") done(); };
-    const rem = (tid) => { if (tid === id) fail(envError("вкладку задания закрыли в браузере")); };
+    const rem = (tid) => { if (tid === id) setTimeout(() => fail(envError(closedTabMessage(id))), 0); };
     const ab = () => fail(stopError(this.signal?.reason?.message));
     x.tabs.onUpdated.addListener(upd); x.tabs.onRemoved.addListener(rem); this.signal?.addEventListener?.("abort", ab);
     timer = setTimeout(() => fail(new Error(`страница не открылась за ${Math.round(timeout / 1000)} с`)), timeout);
-    try { await start(); await p; }
+    // the timeout, the stop and the closed tab end a start() the browser never answered too
+    try { this.navigated = true; await Promise.race([Promise.resolve(start()).then(() => p), p]); }
     catch (e) { if (!quiet) throw e; }
     finally { clearTimeout(timer); x.tabs.onUpdated.removeListener(upd); x.tabs.onRemoved.removeListener(rem); this.signal?.removeEventListener?.("abort", ab); }
     if (!quiet) await this.call("ping", {}).catch((e) => { if (e.code === "ENVIRONMENT" || e.code === "RUNTIME_STOPPING") throw e; });
   }
-  async goto(url, { timeout = 45000 } = {}) { await this.navigate(() => this.x.tabs.update(this.tabId, { url }), timeout); }
+  async goto(url, { timeout = 45000 } = {}) {
+    url = requireAbsoluteHttpUrl(url);
+    if (this.tabId == null) { await this.openAt(url, timeout); return; }
+    await this.navigate(() => this.x.tabs.update(this.tabId, { url }), timeout, { url });
+  }
+  /**
+   * The run's first page opens in a tab created directly at its address. Firefox gives an extension-created about:blank tab the
+   * extension's principal (its url reads as the extension's background page) and closed it about 20 s later, aborting Crewell
+   * searches on device 13 with «вкладку задания закрыли» (15.11.2026); Chrome/Edge never did.
+   */
+  async openAt(url, timeout = 45000) {
+    url = requireAbsoluteHttpUrl(url);
+    const x = this.x; let id = null, done, fail, timer;
+    const p = new Promise((res, rej) => { done = res; fail = rej; });
+    const upd = (tid, info) => { if (id !== null && tid === id && info.status === "complete") done(); };
+    const rem = (tid) => { if (id !== null && tid === id) setTimeout(() => fail(envError(closedTabMessage(id))), 0); };
+    const ab = () => fail(stopError(this.signal?.reason?.message));
+    p.catch(() => {});
+    x.tabs.onUpdated.addListener(upd); x.tabs.onRemoved.addListener(rem); this.signal?.addEventListener?.("abort", ab);
+    timer = setTimeout(() => fail(new Error(`страница не открылась за ${Math.round(timeout / 1000)} с`)), timeout);
+    try {
+      this.navigated = true;
+      id = await Promise.race([this.createTab(url), p]); this.tabId = id;
+      await Promise.resolve(this.onTab?.(id, this.tabTelemetry(), this.openedAt.get(id))).catch(() => {});
+      const now = await Promise.race([Promise.resolve(x.tabs.get(id)).catch(() => null), p]);
+      if (now?.status === "complete" && now.url && now.url !== "about:blank") done();
+      await p;
+    } finally { clearTimeout(timer); x.tabs.onUpdated.removeListener(upd); x.tabs.onRemoved.removeListener(rem); this.signal?.removeEventListener?.("abort", ab); }
+    await this.call("ping", {}).catch((e) => { if (e.code === "ENVIRONMENT" || e.code === "RUNTIME_STOPPING") throw e; });
+  }
   /** No options: do not wait long and never fail (the way back from a foreign host, as on the node). */
   async back(opts) { await this.navigate(() => this.x.tabs.goBack(this.tabId), opts?.timeout || 10000, { quiet: !opts }); }
   async reload({ timeout = 45000 } = {}) { await this.navigate(() => this.x.tabs.reload(this.tabId), timeout); }
@@ -147,15 +252,37 @@ export class WebExtDriver {
     this.checkAbort();
     if (this.tabId == null) await this.open();
     if (arg && typeof arg.sel === "string") checkSelector(arg.sel);
-    const once = ACTS.has(op) || (op === "el" && arg?.fn === "setValueEl");
-    if (once) await this.call("ping", {});
+    const once = ACTS.has(op) || (op === "el" && arg?.fn === "setValueEl")
+      || (op === "inPage" && arg?.fn === "interruptionInPage" && arg?.arg?.act === true)
+      || (op === "inPage" && arg?.fn === "interruptionTargetInPage" && (arg?.arg?.click === true || !!arg?.arg?.setValue));
+    if (once && op !== "uploadChunk") {
+      const recoveryCount = this.stalledRecoveryCount;
+      try { await this.call("ping", {}); }
+      catch (e) {
+        if (e && typeof e === "object") { e.nothing_done = true; e.deliveryOutcome = "not_sent"; }
+        throw e;
+      }
+      if (this.stalledRecoveryCount !== recoveryCount) {
+        const failure = envError("страница перезагрузилась при проверке; действие не отправлено");
+        failure.code = "PAGE_RECOVERED";
+        failure.nothing_done = true;
+        failure.deliveryOutcome = "not_sent";
+        throw failure;
+      }
+    }
     let r = await this.exec(op, arg, { replay: !once });
     if (r && r.missing) {
       // a document without the library: the op did not run there, so it runs once in it
       await this.inject();
       r = await this.exec(op, arg, { replay: !once });
     }
-    if (r && r.unloaded) return null;
+    if (r && r.unloaded) {
+      if (op === "inPage" && arg?.fn === "interruptionTargetInPage" && arg?.arg?.click === true) {
+        this.navigated = true;
+        return { status: "navigation_started" };
+      }
+      return null;
+    }
     if (r == null) throw new Error("страница не ответила (идёт переход?)");
     if (r.missing) throw new Error("не удалось подключиться к странице");
     if (r.error) { const e = new Error(r.error); e.code = r.code || ""; throw e; }
@@ -177,12 +304,44 @@ export class WebExtDriver {
    * for a tab still on about:blank or mid-navigation although the site is allowed, Chrome «Frame with ID 0 was removed»
    * (both caught by the browser smoke test, 18.10.2026)
    */
-  async script(details, { replay = true } = {}) {
+  async script(details, { replay = true, retry = 0, afterRecovery = false } = {}) {
     const until = Date.now() + 3000;
     for (;;) {
-      try { return await this.x.scripting.executeScript(details); }
+      this.pageCalls++;
+      try {
+        let timer;
+        try {
+          const done = await Promise.race([Promise.resolve(this.x.scripting.executeScript(details)), new Promise((_, reject) => {
+            let due = Date.now() + this.pageTimeoutMs, naps = 0;
+            const late = () => {
+              // the computer slept: the same call gets its time again (nothing is sent twice)
+              if (Date.now() - due > SLEPT_MS && naps++ < 5) { due = Date.now() + this.pageTimeoutMs; timer = setTimeout(late, this.pageTimeoutMs); return; }
+              const error = new Error("page_script_timeout"); error.code = "PAGE_SCRIPT_TIMEOUT"; reject(error);
+            };
+            timer = setTimeout(late, this.pageTimeoutMs);
+          })]);
+          this.pageAnsweredAt = Date.now();
+          return done;
+        } finally { clearTimeout(timer); }
+      }
       catch (e) {
         const m = `${e?.message || e}`;
+        if (e?.code === "PAGE_SCRIPT_TIMEOUT") {
+          // A sleeping/frozen background renderer may delay an otherwise harmless read. Retry it once before reloading;
+          // actions are never replayed because their outcome may already have happened in the old document.
+          if (replay && retry === 0 && !this.signal?.aborted) {
+            if (this.pageRetryDelayMs) await new Promise((resolve) => setTimeout(resolve, this.pageRetryDelayMs));
+            return this.script(details, { replay, retry: 1, afterRecovery });
+          }
+          const recovered = afterRecovery ? false : await this.recoverStalledTaskTab();
+          if (recovered && replay) return this.script(details, { replay, retry: 2, afterRecovery: true });
+          const failure = envError(recovered || afterRecovery
+            ? "нужна видимая вкладка: страница не ответила после перезагрузки и безопасного повтора"
+            : "нужна видимая вкладка: страница не отвечает в фоне после безопасного повтора");
+          failure.code = recovered || afterRecovery ? "PAGE_RECOVERED" : failure.code;
+          failure.retry = recovered || afterRecovery;
+          throw failure;
+        }
         const unloaded = /Frame with ID \d+ was removed|frame was removed|No frame with id|Execution context was destroyed|document was unloaded/i.test(m);
         // an op that acts may have run before the document went: done, with the outcome unknown (see call)
         if (unloaded && !replay) return [{ result: { unloaded: true } }];
@@ -195,13 +354,63 @@ export class WebExtDriver {
         const allowed = /^https?:/.test(t.url || "") ? await Promise.resolve(this.x.permissions.contains({ origins: [`${new URL(t.url).origin}/*`] })).catch(() => false) : false;
         if (!(t.status === "loading" || !/^https?:/.test(t.url || "") || allowed)) throw e;
         await new Promise((r) => setTimeout(r, 250));
-      }
+      } finally { this.pageCalls = Math.max(0, this.pageCalls - 1); }
     }
+  }
+  /** A stuck site renderer is recoverable only in a task-owned tab; keep the uncertain page intact and recover in a new tab. */
+  async recoverStalledTaskTab() {
+    const originalId = this.tabId;
+    if (!Number.isInteger(originalId) || !this.own.has(originalId) || (this.preserve.has(originalId) && this.recoveredTabId !== originalId)) return false;
+    let replacementId = null, timer, finish, onUpdated;
+    const loaded = new Promise((resolve) => { finish = resolve; });
+    try {
+      const original = await this.browserCall(this.x.tabs.get(originalId), "чтение вкладки");
+      const url = original?.url || original?.pendingUrl || "";
+      if (!/^https?:\/\//i.test(url) || this.own.size >= MAX_TASK_TABS) return false;
+      // tabs.create is inactive and createTab disables auto-discard. The possibly submitted original document is left
+      // alone until normal run cleanup; this path never repeats the action that timed out.
+      replacementId = await this.createTab(url);
+      const replacement = await this.browserCall(this.x.tabs.get(replacementId), "чтение вкладки");
+      if (replacement.status !== "complete") {
+        onUpdated = (tabId, info) => { if (tabId === replacementId && info.status === "complete") finish(true); };
+        this.x.tabs.onUpdated.addListener(onUpdated);
+        timer = setTimeout(() => finish(false), 45000);
+        Promise.resolve(this.x.tabs.get(replacementId)).then((t) => { if (t?.status === "complete") finish(true); }, () => {});
+      } else finish(true);
+      const recovered = await loaded;
+      if (recovered) {
+        this.tabId = replacementId;
+        this.recoveredTabId = replacementId;
+        this.preserve.add(replacementId);
+        this.stalledRecoveryCount++;
+      } else if (Number.isInteger(replacementId)) await Promise.resolve(this.x.tabs.remove(replacementId)).catch(() => {});
+      return recovered;
+    } catch {
+      if (Number.isInteger(replacementId)) await Promise.resolve(this.x.tabs.remove(replacementId)).catch(() => {});
+      return false;
+    }
+    finally { clearTimeout(timer); if (onUpdated) this.x.tabs.onUpdated.removeListener(onUpdated); }
+  }
+  /** The task's tab still exists: what is checked while a person or the model works and the page itself is left alone. */
+  async tabAlive() {
+    if (!Number.isInteger(this.tabId)) return false;
+    try { await this.browserCall(this.x.tabs.get(this.tabId), "чтение вкладки"); return true; } catch { return false; }
+  }
+  async pageHeartbeat() {
+    // Before the run opened any page (Crewell first posts its status to a slow Gloap webhook) a missing tab holds no state:
+    // forget it and let the next page call open a fresh one, instead of aborting the run as «вкладку закрыли» (15.11.2026).
+    if (!this.navigated) {
+      if (this.tabId == null) return false;
+      try { await this.browserCall(this.x.tabs.get(this.tabId), "чтение вкладки"); } catch (e) { if (e?.code === "ENVIRONMENT") throw e; this.own.delete(this.tabId); this.tabId = null; return false; }
+    }
+    const tab = await this.tabInfo();
+    if (!/^https?:\/\//i.test(tab.url || "")) return false;
+    await this.call("ping", {}); return true;
   }
   async mapError(e) {
     const m = `${e?.message || e}`;
     if (this.signal?.aborted) return stopError(this.signal.reason?.message);
-    if (/No tab with id|Invalid tab ID|tab was closed/i.test(m)) return envError("вкладку задания закрыли в браузере");
+    if (/No tab with id|Invalid tab ID|tab was closed/i.test(m)) return envError(closedTabMessage(this.tabId));
     if (/Cannot access contents|Missing host permission|permission to access|cannot be scripted/i.test(m)) {
       const tab = await this.tabInfo();
       if (!/^https?:\/\//i.test(tab.url || "")) return envError("вкладка пустая или служебная — откройте сайт задания");
@@ -224,12 +433,55 @@ export class WebExtDriver {
     }
   }
   async count(selector) { return this.call("count", { sel: selector }); }
-  async isVisible(selector) { return this.call("isVisible", { sel: selector }); }
+  async isVisible(selector, { nth = null } = {}) { return this.call("isVisible", { sel: selector, nth }); }
+  async isEnabled(selector, { nth = null } = {}) { return this.call("isEnabled", { sel: selector, nth }); }
   async isChecked(selector) { return this.call("isChecked", { sel: selector }); }
   async inPage(fn, arg) { return this.call("inPage", { fn, arg: arg ?? null }); }
   async textLength() { return this.inPage("textLengthInPage"); }
   async pageText() { return this.inPage("pageTextInPage"); }
+  async capturePageHtml(options) { return this.inPage("capturePageHtmlInPage", options); }
   async pageState() { return this.inPage("pageStateInPage"); }
+  /** Configure Stripe in the visible client tab and send the one-time key straight to the vault callback. */
+  async stripeSetup({ transfer, awaitUser, reportDeviation } = {}) {
+    if (this.setupMaster !== "stripe" || typeof transfer !== "function") throw new Error("Stripe setup is available only in the Stripe setup master");
+    await this.inPage("stripeSetupStepInPage").catch(() => {}); // mark the client-visible tab before login or provider checks pause
+    const deadline = Date.now() + 15 * 60 * 1000;
+    let stalled = 0;
+    while (Date.now() < deadline) {
+      this.checkAbort();
+      const page = await this.pageState().catch(() => "unavailable");
+      if (["login", "challenge"].includes(page)) {
+        if (typeof awaitUser !== "function") throw new Error("Ожидается вход или проверка на странице Stripe.");
+        const answer = await awaitUser({ message: page === "login" ? "Войдите в Stripe в открытой вкладке. Пароль и коды вводите только на странице." : "Завершите проверку Stripe в открытой вкладке. Пароль и коды вводите только на странице.",
+          expect: "done", timeout: 15, reason: page, url: await this.url().catch(() => "") });
+        if (answer?.status === "aborted") this.checkAbort();
+        if (answer?.status === "timeout" || answer?.action === "not_ok") throw new Error("Вход или проверка Stripe не завершены.");
+        continue;
+      }
+      const state = await this.inPage("stripeSetupStepInPage").catch(() => ({ status: "unrecognized" }));
+      if (state?.status === "key" && typeof state.key === "string" && /^rk_(?:live|test)_[A-Za-z0-9_]{16,400}$/.test(state.key)) {
+        let secret = state.key;
+        const saved = await transfer(secret);
+        secret = "";
+        if (!saved?.saved) throw new Error(saved?.error || saved?.message || "Stripe не сохранил ключ в хранилище компании.");
+        return { saved: true, permissions: saved.permissions || null };
+      }
+      if (state?.status === "human") {
+        if (typeof awaitUser !== "function") throw new Error("Stripe ждёт подтверждение действия на странице.");
+        const answer = await awaitUser({ message: "Подтвердите запрошенное действие Stripe в этой вкладке, затем продолжите в расширении.", expect: "done", timeout: 15, reason: "payment_confirmation", url: await this.url().catch(() => "") });
+        if (answer?.status === "aborted") this.checkAbort();
+        if (answer?.status === "timeout" || answer?.action === "not_ok") throw new Error("Подтверждение Stripe не завершено.");
+        continue;
+      }
+      if (state?.status === "waiting" || state?.status === "unrecognized") stalled++; else stalled = 0;
+      if (stalled >= 20) {
+        await Promise.resolve(reportDeviation?.()).catch(() => {});
+        throw new Error("Интерфейс Stripe изменился; отклонение записано в журнал настройки.");
+      }
+      await this.human.wait(900);
+    }
+    throw new Error("Мастер Stripe остановился по тайм-ауту. Запустите его ещё раз из панели.");
+  }
   async fieldErrors(scope = null) { return this.inPage("fieldErrorsInPage", scope); }
   async semanticSelector(binding) {
     const result = await this.inPage("semanticSelectorInPage", binding);
@@ -237,7 +489,7 @@ export class WebExtDriver {
     return result?.selector || null;
   }
   async collectionPage(arg) { return this.inPage("collectionPageInPage", arg); }
-  async read(selector, { attr = "text", timeout = 10000 } = {}) { await this.waitFor(selector, { state: "attached", timeout }); return this.call("read", { sel: selector, attr }); }
+  async read(selector, { attr = "text", timeout = 10000, nth = null } = {}) { await this.waitFor(selector, { state: "attached", timeout }); return this.call("read", { sel: selector, attr, nth }); }
   async extract(fields) { return this.inPage("extractInPage", fields); }
   async extractList(arg) { checkSelector(arg?.item); return this.inPage("extractListInPage", arg); }
   async outerHtml(selector) { return this.inPage("outerHtmlInPage", selector); }
@@ -247,10 +499,22 @@ export class WebExtDriver {
    * <a onclick="form.submit()">, a div role=button, a WebForms postback link); a «check» asks only submitsFormEl.
    */
   async submitsForm(selector, { nth = null, click = false } = {}) { return this.call("el", { sel: selector, nth, fn: click ? "postsEl" : "submitsFormEl" }); }
+  async isFormControl(selector, { nth = null } = {}) { return this.call("el", { sel: selector, nth, fn: "isFormControlEl" }); }
+  async isSensitiveField(selector, { nth = null } = {}) { return this.call("el", { sel: selector, nth, fn: "isSensitiveFieldEl" }).catch(() => true); }
   /** Enter posts the field's form — or, here, clicks a focused button or link (press in page-helpers.js). */
   async enterSubmitsForm() { return this.call("enterPosts", {}); }
   async findByText(selector, { text = "", pattern = null, flags = "iu" } = {}) { return this.call("findByText", { sel: selector, text, pattern, flags }); }
-  async diagnosticSnapshot() { return this.inPage("snapshotInPage", { diagnostic: true }); }
+  async diagnosticSnapshot(options = {}) { return this.inPage("snapshotInPage", { diagnostic: true, ...options }); }
+  async probeInterruption(handler) { return this.inPage("interruptionInPage", { handler, act: false }); }
+  async actInterruption(handler, expected, handlers) { return this.inPage("interruptionInPage", { handler, expected, handlers, act: true }); }
+  async interruptionTarget(target) { return this.inPage("interruptionTargetInPage", target); }
+  async clickVerifiedTarget(target, expected, handlers) {
+    await this.human.wait(rand(180, 520));
+    return this.inPage("interruptionTargetInPage", { ...target, expected, handlers, click: true, allowSubmit: !!target?.allowSubmit });
+  }
+  async setValueVerifiedTarget(target, expected, mutation, handlers) {
+    return this.inPage("interruptionTargetInPage", { ...target, expected, handlers, setValue: mutation, allowSubmit: !!target?.allowSubmit });
+  }
   async requireSitePermission(url) {
     const origin = new URL(url).origin;
     const origins = [`${origin}/*`];
@@ -269,6 +533,13 @@ export class WebExtDriver {
     if (!/^https?:\/\//i.test(url)) return { url, title: tab.title || "", text: "Вкладка пустая или служебная. Откройте сайт задания.", elements: [], empty: true };
     await this.requireSitePermission(url);
     return this.inPage("snapshotInPage");
+  }
+  async aiFillFormSnapshot() {
+    const tab = await this.tabInfo();
+    const url = tab.url || tab.pendingUrl || "about:blank";
+    if (!/^https?:\/\//i.test(url)) return { url, title: tab.title || "", text_excerpt: "", controls: [], links: [], captcha: false, consent_fields: [], _refs: { controls: {}, links: {} } };
+    await this.requireSitePermission(url);
+    return this.inPage("aiFillFormSnapshotInPage");
   }
 
   // ── input ──
@@ -299,6 +570,7 @@ export class WebExtDriver {
   async select(selector, value) { await this.call("select", { sel: selector, value }); }
   async press(key) { await this.call("press", { key }); }
   async setValue(selector, value) { await this.call("el", { sel: selector, fn: "setValueEl", arg: value }); }
+  async fill(selector, value) { return this.setValue(selector, value); }
   /** Passwords are set only by the extension vault operation; the page helper accepts password inputs and returns no value. */
   async setPasswordValue(selector, value) {
     if (typeof value !== "string" || !value) throw new Error("пустой пароль из vault");
@@ -324,18 +596,11 @@ export class WebExtDriver {
       await this.human.wait(selector == null && direction === "down" ? rand(500, 1600) : 250 + Math.random() * 500);
     }
   }
-  async dismiss(selectors) {
-    for (let round = 0; round < 4; round++) {
-      const r = await this.call("dismissRound", { selectors: (selectors || []).filter((s) => !PW_ONLY.test(s) || XPATH.test(s)) }).catch((e) => { if (e.code === "ENVIRONMENT" || e.code === "RUNTIME_STOPPING") throw e; return "none"; });
-      if (r === "none") break;
-      await this.human.wait(400);
-    }
-  }
-
   // ── requests and files ──
   async fetchPage(url) { return this.inPage("fetchInPage", url); }
+  async pageFetchJson(url) { return this.inPage("pageFetchJsonInPage", url); }
   /** A GET from the service worker with the browser's cookies (the host permission of the task's site lets it). */
-  async request(url, { timeout = 45000, as = "text", allow = null } = {}) {
+  async request(url, { timeout = 45000, as = "text", allow = null, inspectNotFound = false } = {}) {
     this.checkAbort();
     const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), timeout);
     const stop = () => ctrl.abort(); this.signal?.addEventListener?.("abort", stop);
@@ -345,10 +610,17 @@ export class WebExtDriver {
       catch (e) { this.checkAbort(); throw envError(`запрос ${url} не прошёл: ${`${e?.message || e}`.slice(0, 200)}`); }
       // a redirect to another site (the core itself included — the extension may always read kra.name): never read
       if (allow && res.url && !allow(res.url)) { ctrl.abort(); throw new FatalError(`запрос ${url} увёл на чужой адрес ${res.url}`); }
-      const out = { ok: res.ok, status: res.status, headers: {}, body: null };
-      if (!out.ok) return out;
+      const out = { ok: res.ok, status: res.status, headers: lower(res.headers), body: null };
+      if (!out.ok) {
+        if (inspectNotFound && out.status === 404) {
+          const reader = res.body?.getReader?.(); let text = "";
+          try { while (reader && text.length < 4096) { const { done, value } = await reader.read(); if (done) break; text += new TextDecoder().decode(value, { stream: true }); } }
+          finally { await reader?.cancel?.().catch(() => {}); }
+          out.body = text.slice(0, 4096);
+        }
+        return out;
+      }
       out.body = as === "bytes" ? new Uint8Array(await res.arrayBuffer()) : await res.text();
-      out.headers = lower(res.headers);
       return out;
     } finally { clearTimeout(t); this.signal?.removeEventListener?.("abort", stop); }
   }
@@ -429,14 +701,41 @@ export class WebExtDriver {
     const [result] = await this.attachFiles(selector, [file]);
     return result;
   }
-  /** tabs.captureVisibleTab: only the visible part of the task tab while it is the active tab of a focused window. */
+  /** Stage a bounded file stream in the page. One 1 MiB chunk at a time crosses the extension/page IPC boundary. */
+  async beginFileUpload(selector, files) {
+    const uploadId = `aiw-${Date.now().toString(36)}-${(++this.uploadSequence).toString(36)}`;
+    const metadata = files.map(({ name, mimeType, size, sha256 }) => ({ name, mime: mimeType, size: Number(size), sha256 }));
+    const result = await this.call("uploadBegin", { sel: selector, upload_id: uploadId, files: metadata });
+    if (result?.error) { const e = new Error(result.error); e.code = result.code || "outcome_unknown"; e.stage = result.stage || e.code; throw e; }
+    this.uploadTransfers.set(uploadId, metadata);
+    return uploadId;
+  }
+  async appendFileUploadChunk(uploadId, fileIndex, offset, bytes, chunkSha256) {
+    const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (!data.length || data.byteLength > 1024 * 1024) throw Object.assign(new Error("upload_chunk_size"), { code: "bad_type", stage: "bad_type" });
+    const result = await this.call("uploadChunk", { upload_id: uploadId, file_index: fileIndex, offset, chunk_base64: toBase64(data), chunk_sha256: chunkSha256 });
+    if (result?.error) { const e = new Error(result.error); e.code = result.code || "outcome_unknown"; e.stage = result.stage || e.code; throw e; }
+    return result;
+  }
+  async finishFileUpload(uploadId) {
+    const result = await this.call("uploadFinish", { upload_id: uploadId });
+    if (result?.error) { const e = new Error(result.error); e.code = result.code || "outcome_unknown"; e.stage = result.stage || e.code; e.readback = result.readback || null; throw e; }
+    const metadata = this.uploadTransfers.get(uploadId) || [];
+    this.uploadTransfers.delete(uploadId);
+    return (Array.isArray(result?.readback) ? result.readback : []).map((got, i) => ({ ...got, sha256: metadata[i]?.sha256 || null, hash_verified: !!metadata[i]?.sha256 }));
+  }
+  async cancelFileUpload(uploadId) {
+    this.uploadTransfers.delete(uploadId);
+    try { return await this.call("uploadCancel", { upload_id: uploadId }); } catch { return null; }
+  }
+  /** screenshot() itself never raises the owner's window; a separate opt-in recovery can focus a handed-over tab. */
   async screenshot(selector = null) {
     const tab = await this.tabInfo();
     const win = await Promise.resolve(this.x.windows?.get?.(tab.windowId)).catch(() => null);
-    if (!tab.active || (win && win.focused === false)) throw new Error("снимок экрана в браузере клиента делается только при открытой на экране вкладке задания");
+    if (!tab.active || (win && win.focused === false)) throw new Error("нужна видимая вкладка: снимок задания доступен, когда вкладка уже открыта на экране");
     const rect = selector ? await this.call("rect", { sel: selector }) : null;
     if (rect) await this.human.wait(200);
-    const png = dataUrlBytes(await this.x.tabs.captureVisibleTab(tab.windowId, { format: "png" }));
+    const png = dataUrlBytes(await captureVisibleTaskTab(this.x.tabs, tab.windowId, tab.id));
     if (!rect || typeof OffscreenCanvas !== "function" || typeof createImageBitmap !== "function") return png;
     const img = await createImageBitmap(new Blob([png], { type: "image/png" }));
     const k = img.width / (rect.vw || img.width) || rect.dpr;
@@ -444,5 +743,29 @@ export class WebExtDriver {
     const w = Math.max(1, Math.min(img.width - sx, Math.round(rect.width * k))), h = Math.max(1, Math.min(img.height - sy, Math.round(rect.height * k)));
     const canvas = new OffscreenCanvas(w, h); canvas.getContext("2d").drawImage(img, sx, sy, w, h, 0, 0, w, h);
     return new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+  }
+  /** A persona screenshot hides every form control so a code, password or card value typed on the page cannot reach chat. */
+  async screenshotForPersona() {
+    const marker = "data-aiw-persona-redaction";
+    const set = async (enabled) => {
+      const func = (key, active) => {
+        const existing = document.querySelector(`style[${key}]`);
+        if (!active) { existing?.remove(); return true; }
+        if (!existing) {
+          const style = document.createElement("style"); style.setAttribute(key, "1");
+          style.textContent = `input,textarea,select,[contenteditable=true],[role=textbox]{visibility:hidden!important}`;
+          (document.head || document.documentElement).append(style);
+        }
+        return true;
+      };
+      const results = await this.script({ target: { tabId: this.tabId, allFrames: true }, func, args: [marker, enabled] });
+      if (enabled) {
+        const redacted = new Set((results || []).filter((row) => row?.result === true).map((row) => row.frameId));
+        const frames = await this.x.webNavigation?.getAllFrames?.({ tabId: this.tabId });
+        if (!Array.isArray(frames) || !frames.length || !frames.every((frame) => redacted.has(frame.frameId))) throw new Error("persona screenshot frame redaction could not be verified");
+      }
+    };
+    try { await set(true); return await this.screenshot(null); }
+    finally { await set(false).catch(() => {}); }
   }
 }

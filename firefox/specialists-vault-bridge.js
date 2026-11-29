@@ -112,7 +112,9 @@
       });
       const result = await response.json();
       if (!response.ok || !result?.ok) throw new Error(result?.message || messages.unavailable);
-      window.location.reload();
+      document.dispatchEvent(new CustomEvent("aiworker:specialist-vault-saved", {
+        detail: { roleKey: String(form.dataset.roleKey || ""), message: String(result.message || "") },
+      }));
     } catch (error) {
       feedback(form, String(error?.message || messages.unavailable), true);
       if (submit) submit.disabled = false;

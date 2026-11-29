@@ -1,0 +1,65 @@
+:root { color-scheme: light; font: 14px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #172f42; background: #f4f7fb; }
+* { box-sizing: border-box; }
+body { width: 100%; max-width: 480px; margin: 0 auto; min-width: 320px; min-height: 100vh; }
+.top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #dce5ee; background: #fff; }
+.brand { display: grid; line-height: 1.2; } .brand span { color: #6a7d8c; font-size: 11px; }
+nav { display: flex; gap: 4px; } button, select, textarea { font: inherit; }
+button { min-height: 36px; border: 1px solid #d1dce7; border-radius: 8px; padding: 6px 10px; color: #17374f; background: #f7f9fc; font-weight: 650; cursor: pointer; }
+button:hover { background: #edf3fb; } nav button { min-height: 30px; font-size: 12px; } nav .selected { color: #315bd6; border-color: #b7c5fa; background: #f1f4ff; }
+main { display: flex; flex-direction: column; gap: 9px; height: calc(100vh - 54px); padding: 10px; }
+.connection { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px; border: 1px solid #dce5ee; border-radius: 9px; background: white; font-size: 12px; }.handover-controls { display: flex; align-items: center; gap: 5px; }.handover-controls select { min-height: 34px; width: 72px; padding: 3px; font-size: 11px; }
+.connection button { flex: 0 0 auto; color: white; border-color: #315bd6; background: #315bd6; }
+.persona-label { margin-bottom: -7px; color: #52697c; font-size: 12px; } select { min-height: 36px; border: 1px solid #d1dce7; border-radius: 8px; padding: 5px 8px; background: white; }
+.messages { display: flex; flex: 1; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 110px; padding: 2px; }
+.message { max-width: 92%; padding: 9px 11px; border: 1px solid #dce5ee; border-radius: 11px; background: white; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message.user { align-self: flex-end; border-color: #cbd6fb; background: #eef2ff; } .message.assistant { align-self: flex-start; }
+.wrong-answer { align-self: flex-start; min-height: 26px; margin-top: -7px; padding: 2px 5px; border: 0; background: transparent; color: #647789; font-size: 11px; font-weight: 500; }
+.pending { padding: 9px; border: 1px solid #e7c97f; border-radius: 9px; background: #fff9e8; } .pending p { margin: 0 0 4px; white-space: pre-wrap; }
+.connection-error { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border: 1px solid #edc4c1; border-radius: 10px; background: #fff1f0; color: #69312e; }
+.connection-error[hidden] { display: none; } .error-icon { display: grid; flex: 0 0 22px; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #c94c45; color: #fff; font-weight: 800; }
+.error-content { min-width: 0; } .error-content strong { display: block; font-size: 13px; } .error-content p { margin: 3px 0 8px; color: #744440; font-size: 12px; overflow-wrap: anywhere; }
+.error-content button { min-height: 30px; padding: 4px 10px; color: #fff; border-color: #b8443e; background: #b8443e; }
+.primary { color: white; border-color: #315bd6; background: #315bd6; } #composer { padding: 8px; border: 1px solid #dce5ee; border-radius: 11px; background: white; }
+textarea { display: block; width: 100%; min-height: 70px; resize: vertical; border: 0; outline: 0; background: transparent; font-size: 16px; }
+.composer-actions { display: flex; justify-content: space-between; gap: 8px; } #mic { min-width: 42px; } #status { min-height: 1.25em; margin: 0; color: #315bd6; font-size: 12px; } #status.error { color: #a43b35; }
+.privacy { margin: -5px 0 0; color: #6a7d8c; text-align: center; font-size: 10px; }
+.handover-messages { min-height: 130px; }
+.handover-composer { flex: 0 0 auto; }
+.composer-tools { display: flex; flex: 1; flex-wrap: wrap; gap: 5px; }
+.composer-tools #handover-tools { display: flex; flex-wrap: wrap; gap: 5px; }
+#handover-tools[hidden] { display: none; }
+.composer-tools button { min-height: 32px; padding: 5px 8px; font-size: 12px; }
+.composer-actions { align-items: center; }
+.attachment-previews, .selected-elements { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 8px; }
+.attachment-chip, .selected-element { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; padding: 6px; border: 1px solid #dce5ee; border-radius: 8px; background: #f7f9fc; overflow-wrap: anywhere; }
+.selected-element { width: 100%; }
+.selected-element strong { flex: 1 1 100%; overflow-wrap: anywhere; }
+.selected-element input { flex: 1 1 140px; min-width: 0; min-height: 34px; border: 1px solid #d1dce7; border-radius: 7px; padding: 5px 8px; font: inherit; }
+.attachment-chip button, .selected-element button { min-height: 28px; padding: 3px 7px; font-size: 11px; }
+.attachment-thumbnail { width: 64px; height: 48px; object-fit: cover; border: 1px solid #d1dce7; border-radius: 5px; }
+.message-thumbnail { display: block; max-width: min(100%, 260px); max-height: 220px; object-fit: contain; border: 1px solid #d1dce7; border-radius: 7px; }
+.message-text { margin: 0; }
+.picked-element-message { display: grid; gap: 4px; margin-top: 7px; padding: 7px; border: 1px solid #dce5ee; border-radius: 7px; background: #f8fafc; }
+.picked-element-message p { margin: 0; font-size: 12px; }
+.picked-element-message code { overflow-wrap: anywhere; font-size: 11px; }
+.picked-element-message button { justify-self: start; min-height: 28px; padding: 3px 7px; font-size: 11px; }
+.progress { display: inline-flex; margin-top: 7px; padding: 2px 7px; border-radius: 20px; color: #36516a; background: #edf3fb; font-size: 11px; }
+.progress.waiting_owner { color: #81580a; background: #fff2cf; }
+.progress.saved { color: #17603c; background: #ddf5e8; }
+.copy-value { display: grid; grid-template-columns: minmax(55px, auto) minmax(40px, 1fr) auto; align-items: center; gap: 6px; margin-top: 7px; }
+.copy-value code { min-width: 0; padding: 4px; border-radius: 5px; background: #f3f6fa; overflow-wrap: anywhere; }
+.copy-value button { min-height: 28px; padding: 3px 7px; font-size: 11px; }
+.mcp-owner-turn { padding: 10px; border: 1px solid #e7c97f; border-radius: 10px; background: #fff9e8; }
+.mcp-owner-turn p { margin: 3px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mcp-owner-turn-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.message a { overflow-wrap: anywhere; }
+@media (max-width: 360px) {
+  .top { align-items: flex-start; padding: 8px; }
+  .top nav { flex-wrap: wrap; justify-content: flex-end; }
+  main { padding: 8px; }
+  .connection { align-items: flex-start; flex-direction: column; }
+  .handover-controls { width: 100%; flex-wrap: wrap; }
+  .handover-controls button { flex: 1 1 auto; }
+  .composer-actions { align-items: stretch; flex-direction: column; }
+  #send { width: 100%; }
+}
