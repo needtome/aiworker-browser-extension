@@ -18,7 +18,7 @@ export function isolateAuthoredSources(program) {
   for (const step of steps) {
     if (step?.op === "try" && hasSource(step)) { flush(); out.push(step); continue; }
     if (opens(step)) flush();
-    else if (block.length && ["push", "decide", "classify", "notify", "return", "stop"].includes(step?.op)) flush();
+    else if (block.length && ["push", "decide", "classify", "platform_policy_check", "notify", "return", "stop"].includes(step?.op)) flush();
     if (block.length || opens(step)) block.push(step);
     else out.push(step);
   }

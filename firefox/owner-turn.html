@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ваш ход — AI Worker</title>
+  <style>
+    body{margin:0;padding:18px;background:#f8fafc;color:#111827;font:15px/1.5 system-ui,sans-serif}main{display:grid;gap:14px}h1{font-size:18px;margin:0}.request{padding:14px;background:#fff7ed;border:1px solid #f59e0b;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere}.buttons{display:grid;gap:8px}.buttons button{width:100%;padding:16px 12px;border:0;border-radius:9px;background:#15803d;color:#fff;font:700 17px system-ui,sans-serif;cursor:pointer}.buttons button:hover{background:#166534}.buttons .secondary{background:white;color:#334155;border:1px solid #cbd5e1;font-size:14px;padding:10px}.note-label{font-size:13px;font-weight:600;color:#475569}textarea{box-sizing:border-box;width:100%;min-height:76px;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:14px/1.4 system-ui,sans-serif;resize:vertical}.status{color:#475569;min-height:1.5em}
+  </style>
+</head>
+<body>
+  <main><h1>Ваш ход · AI Worker</h1><div id="request" class="request" role="status">Ожидаю запрос…</div><div id="buttons" class="buttons" hidden><p id="page-only-hint" hidden>Введите значение прямо на странице. Не отправляйте его в чат.</p><button id="done" type="button">Готово, я сделал</button><label id="note-label" class="note-label" for="note">Сказать словами</label><textarea id="note" maxlength="1000" placeholder="Необязательно"></textarea></div><div id="status" class="status"></div></main>
+  <script type="module" src="owner-turn.mjs"></script>
+</body>
+</html>

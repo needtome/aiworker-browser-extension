@@ -95,8 +95,9 @@ test("a failed first source navigation is reported and the next source still run
   assert.notEqual(interpreter.sourcesReport()[1].status, "error");
 });
 
-test("a failed first source dismissal is contained before the next source", async () => {
+test("a source that fails after its dismissal is contained and dismissal never uses a blanket close", async () => {
   const first = "https://first.example/jobs", second = "https://second.example/jobs", opened = [];
+  let blanketDismissals = 0;
   let current = "about:blank";
   const program = isolateAuthoredSources({ steps: [
     { op: "goto", url: first }, { op: "dismiss" }, { op: "extract_list", item: ".job", into: "first" },
@@ -107,9 +108,10 @@ test("a failed first source dismissal is contained before the next source", asyn
     goto: async (url) => { opened.push(url); current = url; return { status: 200 }; },
     url: async () => current,
     textLength: async () => 100,
-    extractList: async () => [],
+    extractList: async () => { if (current === first) throw new Error("first source list timed out"); return []; },
     outerHtml: async () => "<main></main>",
-    dismiss: async () => { if (current === first) throw new Error("first source dismissal timed out"); },
+    // since 24.11.2026 only handlers declared by the program close overlays; the driver's blanket dismiss is not called
+    dismiss: async () => { blanketDismissals++; },
   };
   const interpreter = new Interpreter({
     driver,
@@ -122,6 +124,7 @@ test("a failed first source dismissal is contained before the next source", asyn
   await interpreter.run(program.steps);
 
   assert.deepEqual(opened, [first, second]);
-  assert.match(interpreter.sourcesReport()[0].error, /first source dismissal timed out/);
+  assert.match(interpreter.sourcesReport()[0].error, /first source list timed out/);
+  assert.equal(blanketDismissals, 0);
   assert.notEqual(interpreter.sourcesReport()[1].status, "error");
 });

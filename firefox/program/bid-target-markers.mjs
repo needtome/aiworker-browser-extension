@@ -3,7 +3,7 @@
 export const BID_TARGET_MARKERS = {
   "freelancehunt.com": {
     statusLabels: ["status", "project status", "статус", "статус проекта", "стан", "стан проєкту"],
-    openStatuses: ["Receiving proposals", "Прием ставок", "Приём ставок", "Приймання ставок", "Приймання пропозицій"],
+    openStatuses: ["Open for proposals", "Receiving proposals", "Прием ставок", "Приём ставок", "Приймання ставок", "Приймання пропозицій"],
     closedMarkers: ["Terms approval", "In progress", "Closed", "Завершен", "Завершён", "Завершено", "Выбор исполнителя завершён", "Выбор исполнителя завершен", "Вибір виконавця завершено"],
     removedMarkers: ["404 Not Found", "Project not found", "Page not found", "Проект не найден", "Страница не найдена"],
   },

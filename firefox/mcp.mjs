@@ -31,27 +31,149 @@
 // page / extension) with the tab's state.
 
 import { SCROLL, DETAIL_IDS, SCROLL_JOB_DESCRIPTION, LINKEDIN_FILTER_PILLS, STRUCTURE, CARDS, POST_LINK, rawCardForId, EXPAND, READ_PAGE, SNAPSHOT_RAW, WAIT_COMBO_OPTIONS, THREAD_MESSAGES, MCP_SEARCH, RESOLVE_REF, FIELD_VALUE, COMBO_OPTION_CLICK, controlView, verdictOf, fieldView, DOC_LOOK, cardsOf, scopedUrl, safeLinkedInUrl, safeLinkedInUrlReport, blockedLinkedInUrlHint, searchUrlReport, linkedinFilterReport, mergeLinkedInFilterReport, pageVerdict, detailCompleteness, readPageWithSafeRetry, shortHash } from "./program/browser-pages.mjs";
+import { MCP_FILE_UPLOAD, isUploadTargetRef } from "./mcp-file-upload.mjs";
+import { elementFingerprint } from "./program/element-fingerprint.mjs";
+import { captureVisibleTaskTab } from "./visible-tab-capture.mjs";
 import { validateVaultOrigin } from "./password-vault.mjs";
 import { PasswordReceipts } from "./password-receipts.mjs";
+import { runRecorderBridge, RECORDER_ACTIONS } from "./recorder-bridge.mjs";
+import { showAiWindowOnTop } from "./window-preferences.mjs";
+import { openPanelForTab } from "./panel.mjs";
+export { elementFingerprint, RESOLVE_REF, MCP_FILE_UPLOAD };
 
 const PCONFIRM_KEY = "password_confirm";
-const MAX_TABS = 5, MCP_SESSION_CAP = 4, MCP_SESSION_CAP_KEY = "mcp_session_cap", MCP_SESSIONS_KEY = "mcp_sessions", NAV_MS = 25000, HUMAN_MS = 10000, KEY = "mcp_session", HKEY = "mcp_handovers", DKEY = "mcp_handover_settings", PTABS_KEY = "mcp_password_tabs", OWN_KEY = "mcp_own_windows";
+const MAX_TABS = 5, MCP_SESSION_CAP = 4, MCP_SESSION_CAP_KEY = "mcp_session_cap", MCP_SESSIONS_KEY = "mcp_sessions", NAV_MS = 25000, HUMAN_MS = 10000, KEY = "mcp_session", HKEY = "mcp_handovers", HCHAT_KEY = "mcp_handover_chats", DKEY = "mcp_handover_settings", PTABS_KEY = "mcp_password_tabs", OWN_KEY = "mcp_own_windows";
 export const MCP_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
 export const MCP_ATTACHMENT_CHUNK_BYTES = 512 * 1024;
 export const MCP_ATTACHMENT_MAX_PAGES = 30;
+const FRAME_ORIGIN = () => location.origin;
+const READ_TRANSFER_SECRET = ({ selector, index, expectedName }) => {
+  const e = document.querySelectorAll(selector)[index];
+  if (!e || !e.isConnected || !e.getClientRects().length || !["INPUT", "TEXTAREA"].includes(e.tagName)
+    || (e.getAttribute("type") || "").toLowerCase() === "password") return { error: true };
+  const identity = `${e.getAttribute("aria-label") || ""} ${e.getAttribute("title") || ""} ${e.labels?.[0]?.innerText || ""} ${e.getAttribute("placeholder") || ""} ${e.getAttribute("name") || ""} ${e.id || ""}`;
+  if (!/(?:app[\s_-]*secret|client[\s_-]*secret|api[\s_-]*key|access[\s_-]*token|secret[\s_-]*(?:key|token)?)/i.test(identity)) return { error: true };
+  return { value: `${e.value || ""}` };
+};
 // AW-54: the warning before a session in a handed-over tab ends (the core says the same: McpTabHandover::WARN_SECONDS)
 const WARN_MS = 120000;
 /** The owner's lifetime of a session (0.4.2 core: ends_at / idle_until / cap_at with each operation), as epoch ms. */
 const lifeOf = (op) => op?.ends_at ? { endsAt: Date.parse(op.ends_at) || null, idleUntil: Date.parse(op.idle_until) || null, capAt: Date.parse(op.cap_at) || null, duration: Number(op.duration_minutes) || null } : {};
 // AW-52: how long a page script may take, and each operation as a whole (the core gives up a little later: BrowserMcp)
-const SCRIPT_MS = 15000, MARK_MS = 3000, DEADLINES = { read: 25000, attachment: 180000, upload: 180000, write: 45000, nav: 90000, open: 30000 };
+const SCRIPT_MS = 15000, MARK_MS = 3000, DEADLINES = { read: 25000, attachment: 180000, upload: 180000, write: 45000, batch: 900000, nav: 90000, open: 30000 };
 const NAV = new Set(["navigate", "search", "follow", "back", "reload", "new_tab", "close_tab"]);
+const SAFE_RETRY_ACTIONS = new Set(["tabs", "read", "cards", "detail", "structure", "snapshot", "screenshot", "panel_html", "panel_layout", "scroll", "wait", "field_value", "attachments", "attachment_read"]);
+const STALE_REF_READ_ACTIONS = new Set(["tabs", "read", "cards", "detail", "structure", "snapshot", "screenshot", "field_value", "attachments", "attachment_read", "search"]);
+function staleRefRetryAllowed(session, op) {
+  if (!STALE_REF_READ_ACTIONS.has(op?.action)) return false;
+  if (op.action === "search") return typeof op.args?.query === "string" && !!op.args.query.trim();
+  const refId = op.args?.ref;
+  if (["field_value", "attachment_read"].includes(op.action) && !refId) return false;
+  if (refId) {
+    const ref = session?.s?.refs?.get(String(refId));
+    if (!ref || typeof ref.role !== "string" || !ref.role.trim() || typeof ref.name !== "string" || !ref.name.trim()
+      || typeof ref.selector !== "string" || !ref.selector.trim() || ref.danger || ref.passwordOnly || ref.transferSecret) return false;
+  }
+  return true;
+}
+function mcpFailureHint(code, action) {
+  if (code === "stale_ref") return "The saved element reference is stale. Take a fresh snapshot and locate the same role, accessible name, and selector. A read-only lookup or the same search may retry once only when exactly one matching target exists. Never repeat click, fill, submit, or upload automatically.";
+  if (code === "busy" || code === "person_using_browser") return "A person is using this browser tab. No action was sent. Wait until the tab is free, then retry the operation.";
+  if (code === "out_of_scope") return "This page or destination is outside the session allowed_hosts. Stay within an allowed host; do not request broader access unless the task requires it.";
+  if (code === "permission_required") return "The page is in allowed_hosts, but the browser has not granted the extension access to that exact host. Allow only the listed host in the AI Worker extension, then retry; no page content was read.";
+  if (code === "navigation_timeout" || (code === "timeout" && ["navigate", "search"].includes(action))) return "The destination did not finish loading in time. Check the current tab with snapshot or tabs before deciding whether to retry.";
+  if (code === "page_unresponsive" || code === "page_frozen") return "The browser tab did not respond. No safe result is available; inspect the tab before continuing.";
+  return "The browser operation failed. Use the reason code and current browser state to choose a safe next step; do not repeat a write whose result is uncertain.";
+}
+const MCP_BATCH_RESULT_MAX_BYTES = 1000000;
+const MCP_BATCH_RESULT_RESERVE_BYTES = 1024;
+const jsonBytes = (value) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+const utf8Prefix = (value, maxBytes) => {
+  let low = 0, high = value.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (jsonBytes(value.slice(0, middle)) <= maxBytes) low = middle; else high = middle - 1;
+  }
+  if (low && /[\uD800-\uDBFF]/.test(value[low - 1] || "")) low--;
+  return value.slice(0, low);
+};
+const boundedJson = (value, maxBytes) => {
+  let safe;
+  try { safe = JSON.parse(JSON.stringify(value)); } catch { return { value: { truncated: true }, truncated: true }; }
+  let truncated = false;
+  while (jsonBytes(safe) > maxBytes) {
+    const strings = [];
+    const visit = (node, parent = null, key = null) => {
+      if (typeof node === "string") { if (node.length > 0 && parent) strings.push({ parent, key, value: node, bytes: new TextEncoder().encode(node).byteLength }); return; }
+      if (Array.isArray(node)) { for (let i = 0; i < node.length; i++) visit(node[i], node, i); return; }
+      if (node && typeof node === "object") for (const [childKey, child] of Object.entries(node)) visit(child, node, childKey);
+    };
+    visit(safe);
+    strings.sort((a, b) => b.bytes - a.bytes);
+    const largest = strings[0];
+    if (!largest) return { value: { truncated: true }, truncated: true };
+    const excess = jsonBytes(safe) - maxBytes;
+    const next = utf8Prefix(largest.value, Math.max(0, largest.bytes - excess - 16));
+    largest.parent[largest.key] = next.length < largest.value.length ? next : "";
+    truncated = true;
+  }
+  return { value: safe, truncated };
+};
+export function attachedRecoveryDecision(action, error, tab, window) {
+  const shouldActivate = !!tab && (!tab.active || window?.focused !== true);
+  const retryAllowed = error?.nothing_done === true || (action !== "scroll" && SAFE_RETRY_ACTIONS.has(action));
+  return { shouldActivate, retry: shouldActivate && action !== "screenshot" && retryAllowed };
+}
 const HOUSEKEEPING_ACTIONS = new Set(["own_windows", "close_own_window"]);
 export const opKind = (action) => action === "open" || action === "release" ? "open" : action === "attachment_read" ? "attachment" : action === "upload" ? "upload" : WRITE.has(action) || action === "close_own_window" ? "write" : NAV.has(action) ? "nav" : "read";
-const POLICIES = ["linkedin_read_only", "web_read_only", "web_interactive"];
+const POLICIES = ["web_read_only", "web_interactive"];
+const MCP_HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const validMcpHost = (host) => MCP_HOST.test(`${host || ""}`) || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(`${host || ""}`);
 const PASSWORD_ACTIONS = new Set(["password_generate_fill", "password_fill", "password_fill_auto"]);
+const SECRET_TRANSFER_ACTION = "secret_transfer";
 const PASSWORD_RECEIPT_ACTION = "password_receipt";
-const WRITE = new Set(["click", "fill", "select", "keypress", "upload", ...PASSWORD_ACTIONS]);
+const OWNER_TURNS_KEY = "mcp_owner_turns";
+const MCP_OWNER_HIGHLIGHT = ({ selector, index }) => {
+  const target = selector ? document.querySelectorAll(selector)[index || 0] : null;
+  if (!target?.isConnected) return { highlighted: false };
+  target.dataset.aiwOwnerTurnOutline = target.style.getPropertyValue("outline");
+  target.dataset.aiwOwnerTurnOutlineOffset = target.style.getPropertyValue("outline-offset");
+  target.dataset.aiwOwnerTurnOutlinePriority = target.style.getPropertyPriority("outline");
+  target.dataset.aiwOwnerTurnOutlineOffsetPriority = target.style.getPropertyPriority("outline-offset");
+  target.style.setProperty("outline", "3px solid #f59e0b", "important"); target.style.setProperty("outline-offset", "3px", "important");
+  target.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "smooth" });
+  return { highlighted: true };
+};
+const MCP_OWNER_CLEAR = ({ selector, index }) => {
+  const target = selector ? document.querySelectorAll(selector)[index || 0] : null;
+  if (target?.isConnected) {
+    for (const [property, value, priority] of [["outline", target.dataset.aiwOwnerTurnOutline, target.dataset.aiwOwnerTurnOutlinePriority], ["outline-offset", target.dataset.aiwOwnerTurnOutlineOffset, target.dataset.aiwOwnerTurnOutlineOffsetPriority]]) {
+      if (value) target.style.setProperty(property, value, priority || ""); else target.style.removeProperty(property);
+    }
+    delete target.dataset.aiwOwnerTurnOutline; delete target.dataset.aiwOwnerTurnOutlineOffset;
+    delete target.dataset.aiwOwnerTurnOutlinePriority; delete target.dataset.aiwOwnerTurnOutlineOffsetPriority;
+  }
+  document.getElementById("__aiw_owner_turn_banner")?.remove(); return true;
+};
+const MCP_OWNER_TURN = ({ selector, index, text, operationId, nonce }) => {
+  const key = "__aiw_owner_turn_banner";
+  document.getElementById(key)?.remove();
+  const target = document.querySelectorAll(selector || "*")[index || 0];
+  if (target?.isConnected) { target.dataset.aiwOwnerTurnOutline = target.style.getPropertyValue("outline"); target.dataset.aiwOwnerTurnOutlineOffset = target.style.getPropertyValue("outline-offset"); target.dataset.aiwOwnerTurnOutlinePriority = target.style.getPropertyPriority("outline"); target.dataset.aiwOwnerTurnOutlineOffsetPriority = target.style.getPropertyPriority("outline-offset"); target.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "smooth" }); target.style.setProperty("outline", "3px solid #f59e0b", "important"); target.style.setProperty("outline-offset", "3px", "important"); }
+  const banner = document.createElement("section"); banner.id = key; banner.setAttribute("role", "alertdialog");
+  Object.assign(banner.style, { position: "fixed", inset: "12px 12px auto 12px", zIndex: "2147483647", padding: "14px 16px", background: "#fff7ed", color: "#111827", border: "2px solid #f59e0b", borderRadius: "10px", boxShadow: "0 8px 32px #0005", font: "600 15px/1.4 system-ui,sans-serif" });
+  const label = document.createElement("div"); label.textContent = `Ваш ход: ${text}`; banner.append(label);
+  const buttons = document.createElement("div"); Object.assign(buttons.style, { display: "flex", gap: "8px", marginTop: "10px" });
+  for (const [result, caption] of [["done", "Готово"], ["skip", "Пропустить"]]) {
+    const button = document.createElement("button"); button.type = "button"; button.textContent = caption;
+    Object.assign(button.style, { padding: "8px 14px", border: "1px solid #9ca3af", borderRadius: "6px", background: "white", font: "600 14px system-ui,sans-serif", cursor: "pointer" });
+    button.addEventListener("click", () => { const api = globalThis.browser?.runtime || globalThis.chrome?.runtime; api?.sendMessage?.({ cmd: "mcp_owner_turn_answer", operation_id: operationId, nonce, result }).catch?.(() => {}); banner.remove(); });
+    buttons.append(button);
+  }
+  banner.append(buttons); (document.body || document.documentElement).append(banner);
+  return { shown: true, overlay: true, highlighted: !!target?.isConnected };
+};
+const WRITE = new Set(["click", "fill", "select", "batch", "keypress", "upload", SECRET_TRANSFER_ACTION, ...PASSWORD_ACTIONS, ...RECORDER_ACTIONS.filter((action) => action !== "recording_status")]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Number(n) || 0));
 function error(message, code = "invalid") { const e = new Error(message); e.code = code; return e; }
@@ -92,7 +214,6 @@ export function detectAttachmentType(value) {
   if (b.length && !b.includes(0) && (new TextDecoder("utf-8", { fatal: false }).decode(b.slice(0, Math.min(b.length, 4096))).length > 0)) return "text";
   return "unknown";
 }
-
 const ATTACHMENT_LABEL = /(?:download|attachment|attached\s+file|file\s+download|скачать|загрузить|вложени|файл|завантажити|вкладен)/iu;
 const ATTACHMENT_EXT = /\.(?:pdf|docx?|xlsx?|csv|tsv|txt|md|rtf|odt|png|jpe?g|gif|webp)(?:$|[?#])/i;
 function pdfLikeUrl(url) {
@@ -120,6 +241,7 @@ export function isAttachmentLink(href, name = "", download = "", type = "") {
 const SESSION_QUERY_KEY = /^(?:magic[_-]?token|token|auth(?:orization)?|session|sid|key|signature|sig|code|access[_-]?token|jwt)$/i;
 const JWT_VALUE = /^(?:eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})$/;
 const LOGOUT_LABEL = /(?:\blog[\s_-]*out\b|\bsign[\s_-]*out\b|выйти|вихід|вийти з)/iu;
+const isKraNameHost = (host) => /(?:^|\.)kra\.name\.?$/i.test(`${host || ""}`);
 
 /** Remove session and one-time query values before any page result leaves the extension. */
 export function redactMcpUrl(raw, { logout = false } = {}) {
@@ -157,6 +279,25 @@ function redactMcpResult(value, context = {}) {
     try { token = decodeURIComponent(rawValue.replace(/\+/g, " ")); } catch { }
     return SESSION_QUERY_KEY.test(key) || JWT_VALUE.test(token) ? `${amp}${rawKey}=•••` : part;
   });
+}
+
+/** Bounded JSON-safe debugger output; redact common secret-bearing keys before it leaves the browser. */
+function debugSafeValue(value, budget, key = "", depth = 0, sensitiveValues = []) {
+  if (/(?:password|passphrase|secret|token|api[_ -]?key|private[_ -]?key|authorization|cookie|credit.?card|card.?number|cvv|cvc|otp|one.?time.?code|verification.?code)/i.test(key)) return "••• (redacted)";
+  if (depth > 8 || budget <= 0) return "[truncated]";
+  if (typeof value === "string") {
+    let safe = redactMcpResult(value.slice(0, Math.min(5000, budget)));
+    for (const secret of sensitiveValues) if (secret.length >= 3) safe = safe.split(secret).join("••• (redacted)");
+    return safe;
+  }
+  if (value === null || typeof value === "boolean" || typeof value === "number") return value;
+  if (Array.isArray(value)) return value.slice(0, 100).map((item) => debugSafeValue(item, Math.floor(budget / Math.max(1, value.length)), "", depth + 1, sensitiveValues));
+  if (typeof value === "object") {
+    const out = {};
+    for (const [name, item] of Object.entries(value).slice(0, 100)) out[name] = debugSafeValue(item, Math.floor(budget / Math.max(1, Object.keys(value).length)), name, depth + 1, sensitiveValues);
+    return out;
+  }
+  return String(value).slice(0, 100);
 }
 
 /** Page-context scanner for icon-only links and attachment blocks; intentionally self-contained for executeScript. */
@@ -405,7 +546,7 @@ export const MCP_MARK = ({ on, text, stop, extend = "", pause = "", warn = false
     for (const t of ["pointerdown", "keydown", "wheel", "input", "change", "click"]) addEventListener(t, (e) => {
       if (!e.isTrusted) return;
       if (["pointerdown", "keydown"].includes(t)) globalThis.__aiwMcpHuman.at = Date.now();
-      if (["input", "change", "click"].includes(t)) globalThis.__aiwMcpHuman.modified = true;
+      globalThis.__aiwMcpHuman.modified = true;
     }, true);
   }
   let host = document.getElementById("__aiw_mcp");
@@ -415,7 +556,14 @@ export const MCP_MARK = ({ on, text, stop, extend = "", pause = "", warn = false
     host.style.cssText = "all:initial;position:fixed;z-index:2147483647;right:12px;bottom:12px";
     const root = host.attachShadow({ mode: "closed" });
     const btn = "font:inherit;border:0;border-radius:999px;padding:3px 10px;background:#fff;color:#4c1d95;cursor:pointer";
-    root.innerHTML = `<div style="font:13px/1.3 system-ui,sans-serif;background:#4c1d95;color:#fff;border-radius:999px;padding:6px 8px 6px 12px;display:flex;gap:8px;align-items:center;box-shadow:0 2px 8px rgba(0,0,0,.3)"><span></span><button type="button" data-x="extend" hidden style="${btn}"></button><button type="button" data-x="pause" hidden style="${btn}"></button><button type="button" data-x="stop" style="${btn}"></button></div>`;
+    const shell = document.createElement("div");
+    shell.style.cssText = "font:13px/1.3 system-ui,sans-serif;background:#4c1d95;color:#fff;border-radius:999px;padding:6px 8px 6px 12px;display:flex;gap:8px;align-items:center;box-shadow:0 2px 8px rgba(0,0,0,.3)";
+    shell.append(document.createElement("span"));
+    for (const action of ["extend", "pause", "stop"]) {
+      const button = document.createElement("button"); button.type = "button"; button.dataset.x = action; button.hidden = action !== "stop"; button.style.cssText = btn;
+      shell.append(button);
+    }
+    root.replaceChildren(shell);
     // only the owner's own click (a page script's click is not trusted): stop, or extend by the time he chose (AW-54)
     for (const [x, cmd] of [["stop", "mcp_stop"], ["extend", "mcp_extend"], ["pause", "mcp_pause"]]) root.querySelector(`[data-x=${x}]`).addEventListener("click", (e) => { if (e.isTrusted) Promise.resolve(ext?.runtime?.sendMessage?.({ cmd, session_id })).catch(() => {}); });
     host.__aiwRoot = root;
@@ -445,116 +593,150 @@ export const MCP_UNSAVED = () => {
   return globalThis.__aiwMcpHuman?.modified === true;
 };
 
-/** Runs in the exact page world: assign only to an input[type=file] and read back its selected File metadata. */
-export const MCP_FILE_UPLOAD = async ({ selector, index, name, mime, size, sha256, data_base64, expectedUrl, expectedOrigin }) => {
-  const fail = (code) => ({ error: code, code, stage: code });
-  if (location.href !== expectedUrl || location.origin !== expectedOrigin) return fail("navigation_changed");
-  const e = document.querySelectorAll(selector || "*")[Number(index) || 0];
-  if (!e || !e.isConnected || e.tagName !== "INPUT" || (e.getAttribute("type") || "").toLowerCase() !== "file") return fail("not_file_input");
-  let data, transfer;
+/** Runs in the page: resolve once by the snapshot fingerprint, then act on the current element. */
+export const MCP_BATCH_TARGET = (request) => {
+  const fingerprint = globalThis.__aiwElementFingerprint;
+  if (typeof fingerprint !== "function") return { error: "shared element fingerprint is not installed", code: "fingerprint_unavailable" };
+  let candidates = [];
   try {
-    const binary = atob(data_base64); data = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) data[i] = binary.charCodeAt(i);
-    const file = new File([data], name, { type: mime });
-    transfer = new DataTransfer(); transfer.items.add(file); e.files = transfer.files;
-    e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true }));
-  } catch (error) { return fail(error?.name === "AbortError" ? "cancelled" : "cancelled"); }
-  const selected = e.files?.[0];
-  if (!selected) return fail("cancelled");
-  let actualHash = null;
-  try {
-    const digest = await crypto.subtle.digest("SHA-256", await selected.arrayBuffer());
-    actualHash = [...new Uint8Array(digest)].map((v) => v.toString(16).padStart(2, "0")).join("");
-  } catch { /* the browser may not expose SubtleCrypto on this page */ }
-  const readback = { name: selected.name, size: selected.size, mime: selected.type || "", sha256: actualHash };
-  if (readback.name !== name || readback.size !== Number(size) || readback.mime !== mime || actualHash && actualHash !== sha256) return { ...fail("readback_mismatch"), readback };
-  return { readback, hash_verified: actualHash !== null };
+    if (request.xpath) {
+      const found = document.evaluate(request.xpath, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      if (found.snapshotLength > 10000) return { error: "selector returned too many elements to resolve safely", code: "selector_too_broad" };
+      for (let i = 0; i < found.snapshotLength; i++) { const item = found.snapshotItem(i); if (item?.nodeType === 1) candidates.push(item); }
+    } else {
+      const found = document.querySelectorAll(request.selector);
+      if (found.length > 10000) return { error: "selector returned too many elements to resolve safely", code: "selector_too_broad" };
+      candidates = [...found];
+    }
+  } catch { return { error: "invalid selector", code: "invalid_selector" }; }
+  candidates = candidates.filter((element) => element.isConnected && element.getClientRects().length > 0);
+  if (candidates.length !== 1) return { error: candidates.length ? "selector matched more than one visible element" : "selector matched no visible element", code: candidates.length ? "ambiguous_selector" : "selector_not_found" };
+  const element = candidates[0], index = Array.prototype.indexOf.call(document.querySelectorAll("*"), element);
+  if (index < 0) return { error: "selected element is no longer in the page", code: "stale_ref" };
+  const fp = fingerprint(element, null, globalThis.__aiwFieldCaption);
+  return { selector: "*", index, tag: fp.tag, type: fp.type || "", role: fp.role || fp.tag, name: fp.name || "",
+    fingerprint: fp, secret: /^(?:password|hidden|file|credit-card|cc-number|cc-csc|one-time-code|otp)$/i.test(fp.type || "")
+      || /(?:^|\s)(?:cc-[a-z-]+|one-time-code|current-password|new-password)(?:\s|$)/i.test(element.getAttribute("autocomplete") || "")
+      || /(?:pass(?:word)?|card|credit|cvv|cvc|csc|otp|one.?time|verification.?code|security.?code|app.?secret|api.?key|access.?token)/i.test(`${fp.name || ""} ${element.id || ""} ${element.getAttribute("name") || ""} ${element.getAttribute("autocomplete") || ""}`) };
 };
 
-/** Runs in the page: resolve once by the snapshot fingerprint, then act on the current element. */
-export const MCP_ELEMENT = (r) => {
+/** Runs in the page and returns visible text only, never markup or link targets. */
+export const MCP_BATCH_READ_TEXT = (request) => {
+  const element = document.querySelectorAll(request.selector || "*")[Number(request.index)];
+  if (!element?.isConnected || !element.getClientRects().length) return { error: "selected element is no longer visible", code: "stale_ref" };
+  const text = `${element.innerText || element.textContent || ""}`.replace(/\s+/g, " ").trim();
+  return { text: text.slice(0, Math.max(1, Math.min(4000, Number(request.limit) || 1000))), truncated: text.length > Math.max(1, Math.min(4000, Number(request.limit) || 1000)) };
+};
+
+export const MCP_ELEMENT = async (r) => {
+  // the panel check was not made for this page: never act on the panel, whatever the tab turned into meanwhile (#1495)
+  if (r.refuse_panel && /(?:^|\.)kra\.name\.?$/i.test(location.hostname)) return { error: "the page turned into the kra.name panel before the action; take a new snapshot", code: "approval_state_changed" };
   const clean = (s, n = 200) => `${s || ""}`.replace(/\s+/g, " ").trim().slice(0, n);
-  const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8, "0"); };
-  // the same fingerprint as RESOLVE_REF in runtime/shared/program/browser-pages.mjs (AW-189): keep both in step
-  const editorRoot = (frame) => {
-    if (frame?.tagName !== "IFRAME") return null;
-    try { const doc = frame.contentDocument, body = doc?.body; return body ? (doc.querySelector('[contenteditable="true"],[contenteditable=""],[role="textbox"],.ProseMirror,.ql-editor,.ck-editor__editable,body#tinymce') || (body.isContentEditable || doc.designMode === "on" ? body : null)) : null; }
-    catch { return null; }
-  };
-  const richEditable = (e) => !!e && !e.matches?.("input,textarea") && (e.isContentEditable || (e.hasAttribute("contenteditable") && e.getAttribute("contenteditable") !== "false") || (e.getAttribute("role") || "").toLowerCase() === "textbox"
-    || (e.matches?.('.ProseMirror,.ql-editor,.ck-editor__editable,body#tinymce') && e.isContentEditable) || !!editorRoot(e));
-  const editorName = (e) => {
-    const labels = (node) => {
-      const out = [];
-      if (node.labels) for (const label of node.labels) out.push(label.innerText || label.textContent || "");
-      if (node.id) for (const label of document.querySelectorAll("label[for]")) if (label.htmlFor === node.id) out.push(label.innerText || label.textContent || "");
-      const wrapper = node.closest?.("label"); if (wrapper) out.push(wrapper.innerText || wrapper.textContent || "");
-      const ids = clean(node.getAttribute("aria-labelledby"));
-      if (ids) for (const id of ids.split(/\s+/)) { const label = document.getElementById(id); if (label) out.push(label.innerText || label.textContent || ""); }
-      return out.map((x) => clean(x)).filter(Boolean);
-    };
-    let region = e, backing = null;
-    for (let depth = 0; region && depth < 6 && !backing; depth++, region = region.parentElement) {
-      const fields = [...(region.querySelectorAll?.("textarea") || [])].filter((field) => field !== e);
-      if (!fields.length) continue;
-      const distance = (node, other) => { const seen = new Map(); let n = node, d = 0; while (n) { seen.set(n, d++); n = n.parentElement; } n = other; d = 0; while (n && !seen.has(n)) { d++; n = n.parentElement; } return n ? d + seen.get(n) : 999; };
-      backing = fields.sort((a, b) => distance(e, a) - distance(e, b))[0];
-    }
-    return [e.getAttribute("aria-label"), e.getAttribute("placeholder"), ...labels(e), backing?.getAttribute("aria-label"), backing?.getAttribute("placeholder"),
-      ...(backing ? labels(backing) : []), e.getAttribute("title"), e.getAttribute("name")].map((x) => clean(x)).find(Boolean) || "";
-  };
-  // a form field with no label, aria-label, placeholder or name is named by the caption just before it in its form group
-  // («Message *» above Freelancermap's bare <textarea id="cover-letter">), then by its id: an unnamed field was dropped (AW-195)
-  const fieldCaption = (x) => {
-    if (!x?.matches?.('textarea,select,input:not([type="hidden"])')) return "";
-    for (let n = x, depth = 0; n && n !== document.body && depth < 4; n = n.parentElement, depth++)
-      for (let p = n.previousElementSibling, k = 0; p && k < 3; p = p.previousElementSibling, k++) {
-        if (p.matches('input,textarea,select') || p.querySelector('input,textarea,select')) continue;
-        const c = p.cloneNode(true); c.querySelectorAll('button,[role=button],a,svg,[aria-hidden="true"],.d-none,[hidden]').forEach((y) => y.remove());
-        const t = `${c.textContent || ""}`.replace(/\s+/g, " ").replace(/[\s*:]+$/, "").trim();
-        if (t.length >= 2 && t.length <= 60) return t;
-      }
-    return `${x.id || ""}`.replace(/[-_]+/g, " ").trim().slice(0, 60);
-  };
-  const rowSelector = '[role="row"],[role="listitem"],tr,li,article,[role="article"],[data-thread-id],[data-message-id],.zA';
-  const fp = (x) => {
-    const role = (x.getAttribute("role") || "").toLowerCase(), tag = x.tagName.toLowerCase();
-    const gmailRow = /(^|\.)mail\.google\.com$/i.test(location.hostname) && x.classList.contains("zA");
-    const rowLevel = /^(row|listitem|article|link|tab|treeitem|gridcell)$/.test(role) || x.matches('tr,li,article,[role="article"]') || gmailRow;
-    const explicit = richEditable(x) ? editorName(x) : clean(x.getAttribute("aria-label") || x.getAttribute("title") || x.getAttribute("data-tooltip") || x.getAttribute("data-original-title") || x.getAttribute("placeholder") || x.labels?.[0]?.innerText);
-    let name = explicit;
-    if (!name && rowLevel) { const copy = x.cloneNode(true); copy.querySelectorAll("button,[role=button],[role=menuitem],svg,[aria-hidden=true]").forEach((n) => n.remove()); name = clean(copy.innerText || copy.textContent, 160); }
-    name ||= clean(x.innerText || x.textContent, 160) || (x.getAttribute("name") || "").trim().slice(0, 160) || fieldCaption(x);
-    const root = x.matches(rowSelector) ? x : x.closest(rowSelector) || x.parentElement || x, bits = []; let n = x, depth = 0;
-    while (n && n !== document.body && depth++ < 8) {
-      const stable = [n.id, n.getAttribute("role"), n.getAttribute("data-testid"), n.getAttribute("data-thread-id"), n.getAttribute("data-message-id"), n.getAttribute("data-legacy-thread-id"), n.getAttribute("data-legacy-message-id"), n.getAttribute("href")].filter(Boolean).join("|");
-      bits.push(`${n.tagName.toLowerCase()}:${[...n.classList].slice(0, 2).join(".")}:${stable}`);
-      if (n === root) break; n = n.parentElement;
-    }
-    const copy = root?.cloneNode?.(true);
-    copy?.querySelectorAll?.('[contenteditable],[role="textbox"],.ProseMirror,.ql-editor,.ck-editor__editable,iframe').forEach((n) => n.remove());
-    const rowText = clean(copy?.innerText || copy?.textContent, 500), hrefs = [...(root?.querySelectorAll?.("a[href]") || [])].slice(0, 8).map((a) => a.href).join("|");
-    return { role: role || (richEditable(x) ? "textbox" : tag === "a" ? "link" : tag), name, path_hash: hash(`${bits.reverse().join("/")}::${rowText}::${hrefs}::${name}`), tag, type: (x.getAttribute("type") || "").toLowerCase() };
-  };
+  const fingerprint = globalThis.__aiwElementFingerprint;
+  if (typeof fingerprint !== "function") return { error: "shared element fingerprint is not installed", code: "fingerprint_unavailable" };
+  const fp = (x) => fingerprint(x, null, globalThis.__aiwFieldCaption);
   const same = (x) => {
     if (!x || !x.isConnected || !x.getClientRects().length) return false;
     const got = fp(x), expected = r.fingerprint;
     const roleMatches = got.role === (expected?.role || r.role || got.role)
       || (r.comboboxOption && expected?.role === "option" && got.role === got.tag);
     return got.tag === r.tag && got.type === (r.type || "") && roleMatches
-      && got.name === r.name && (!expected?.path_hash || got.path_hash === expected.path_hash);
+      // the snapshot shows a target's name up to 200 characters, the fingerprint keeps 160: compare with the fingerprint's own name,
+      // or every target with a long text (the Meta wizard's use-case cards) was refused as stale (16.11.2026)
+      && got.name === (expected?.name ?? r.name) && (!expected?.path_hash || got.path_hash === expected.path_hash);
   };
-  const all = document.querySelectorAll("*"); let e = document.querySelectorAll(r.selector || "*")[r.index] || null, resolvedIndex = Number(r.index) || 0;
-  if (!same(e) && r.fingerprint?.path_hash) {
+  // why a ref was refused (16.11.2026: Meta's use-case cards were refused on every click and nothing said why): no page text
+  const staleDebug = (candidates) => { const got = e && e.isConnected ? fp(e) : null; const head = (v) => `${v || ""}`.slice(0, 40);
+    return { has_fingerprint: !!r.fingerprint, has_path_hash: !!r.fingerprint?.path_hash, expected: { tag: r.tag, role: r.fingerprint?.role || r.role || "", name: head(r.fingerprint?.name ?? r.name), name_len: `${r.fingerprint?.name ?? r.name ?? ""}`.length },
+      at_index: got ? { tag: got.tag, role: got.role, name: head(got.name), name_len: got.name.length, path_same: got.path_hash === r.fingerprint?.path_hash } : null, candidates }; };
+  const all = document.querySelectorAll("*"); let e = document.querySelectorAll(r.selector || "*")[r.index] || null, resolvedIndex = Number(r.index) || 0, byName = false;
+  if (r.handoverLocator) {
+    const roleOf = (node) => {
+      const explicit = `${node.getAttribute("role") || ""}`.trim().toLowerCase(); if (explicit) return explicit;
+      const tag = node.tagName.toLowerCase(), type = `${node.getAttribute("type") || ""}`.toLowerCase();
+      if (tag === "button" || (tag === "input" && ["button", "submit", "reset", "image"].includes(type))) return "button";
+      if (tag === "a" && node.hasAttribute("href")) return "link";
+      if (tag === "textarea" || (tag === "input" && !["checkbox", "radio", "button", "submit", "reset", "image", "hidden", "file"].includes(type))) return "textbox";
+      if (tag === "select") return node.multiple ? "listbox" : "combobox";
+      if (tag === "input" && ["checkbox", "radio"].includes(type)) return type;
+      if (node.isContentEditable || node.getAttribute("contenteditable") === "true") return "textbox";
+      if (/^h[1-6]$/.test(tag)) return "heading";
+      if (tag === "p") return "paragraph";
+      return "";
+    };
+    const selected = (node) => {
+      if (!node || !node.isConnected || !node.getClientRects().length) return false;
+      const got = fp(node), sensitive = /(?:password|passcode|secret|token|api[_ -]?key|credit.?card|card.?number|cvc|cvv|otp|one.?time|verification.?code|security.?code|hidden|парол|секрет|токен|карт|код.?подтвержд)/i;
+      const markers = `${got.type} ${got.name} ${node.getAttribute("autocomplete") || ""} ${node.id || ""} ${node.getAttribute("name") || ""}`;
+      return !sensitive.test(markers) && got.tag === r.tag && got.type === (r.type || "") && roleOf(node) === r.role && got.name === r.name;
+    };
+    let matches = [];
+    try { matches = [...document.querySelectorAll(r.handoverSelector || "")].filter(selected); } catch { }
+    if (matches.length !== 1) matches = [...all].filter(selected);
+    if (matches.length !== 1) return { error: "stale element ref: the owner-picked element is gone or ambiguous; take a new snapshot", code: "stale_ref" };
+    e = matches[0]; resolvedIndex = [...all].indexOf(e); byName = true;
+  }
+  if (!r.handoverLocator && !same(e) && r.fingerprint?.path_hash) {
     const matches = []; const limit = Math.min(all.length, 10000);
     for (let i = 0; i < limit; i++) if (same(all[i])) { matches.push(i); if (matches.length > 1) break; }
-    if (matches.length !== 1) return { error: "stale element ref: the page changed and this target is gone or ambiguous; take a new snapshot", code: "stale_ref" };
+    // 16.11.2026: the Meta app wizard re-renders its use-case cards between snapshot and click — same card, new DOM path —
+    // and every click was refused as stale. A target with a non-empty name that is the only one of its tag, role and name
+    // on the page is still the same target.
+    if (!matches.length && (r.fingerprint?.name ?? r.name)) {
+      const loose = (x) => { if (!x || !x.isConnected || !x.getClientRects().length) return false; const got = fp(x);
+        return got.tag === r.tag && got.type === (r.type || "") && got.role === (r.fingerprint?.role || r.role || got.role) && got.name === (r.fingerprint?.name ?? r.name); };
+      for (let i = 0; i < limit; i++) if (loose(all[i])) { matches.push(i); if (matches.length > 1) break; }
+      byName = matches.length === 1;
+    }
+    if (matches.length !== 1) return { error: "stale element ref: the page changed and this target is gone or ambiguous; take a new snapshot", code: "stale_ref", debug: staleDebug(matches.length) };
     resolvedIndex = matches[0]; e = all[resolvedIndex];
   }
-  if (!same(e)) return { error: "stale element ref: the page changed; take a new snapshot", code: "stale_ref" };
+  if (!byName && !same(e)) return { error: "stale element ref: the page changed; take a new snapshot", code: "stale_ref", debug: staleDebug(null) };
   if (r.action === "resolve") return { ok: true, selector: r.selector || "*", index: resolvedIndex };
   if (r.action !== "select") e.scrollIntoView({ block: "center", inline: "nearest" });
+  if (r.action === "click" && r.approved_snapshot_hash) {
+    const expected = r.approved_snapshot_state, digest = (bytes) => [...new Uint8Array(bytes)].map((v) => v.toString(16).padStart(2, "0")).join("");
+    if (!expected || !/^[a-f0-9]{64}$/i.test(r.approved_snapshot_hash) || !globalThis.crypto?.subtle
+      || expected.target?.selector !== (r.selector || "*") || Number(expected.target?.index) !== Number(r.index))
+      return { error: "approved form state is unavailable; take a new snapshot and ask the owner to approve again", code: "approval_state_unavailable" };
+    const encoded = new TextEncoder().encode(JSON.stringify(expected));
+    if (digest(await crypto.subtle.digest("SHA-256", encoded)) !== r.approved_snapshot_hash.toLowerCase())
+      return { error: "approved form state failed verification; ask the owner to approve again", code: "approval_state_invalid" };
+    const liveControls = [];
+    for (const field of expected.controls || []) {
+      if (typeof field.selector !== "string" || !Number.isInteger(Number(field.index)))
+        return { error: "approved form fields are unavailable; take a new snapshot and ask the owner to approve again", code: "approval_state_unavailable" };
+      const current = document.querySelectorAll(field.selector)[Number(field.index)];
+      if (!current?.isConnected) return { error: "the approved form changed; take a new snapshot and ask the owner to approve again", code: "approval_state_changed" };
+      const state = { ...field };
+      if (Object.hasOwn(field, "value")) state.value = current.matches("input,textarea,select") ? (current.value || "") : clean(current.innerText || current.textContent, 500);
+      if (Object.hasOwn(field, "selected")) state.selected = (current.selectedOptions?.[0]?.label || current.selectedOptions?.[0]?.text || "").trim().slice(0, 200);
+      if (Object.hasOwn(field, "checked")) state.checked = !!current.checked;
+      liveControls.push(state);
+    }
+    if (location.href !== expected.url || JSON.stringify(liveControls) !== JSON.stringify(expected.controls))
+      return { error: "the approved form changed; take a new snapshot and ask the owner to approve again", code: "approval_state_changed" };
+    const liveTarget = document.querySelectorAll(r.selector || "*")[Number(r.index)];
+    if (liveTarget !== e || !e.isConnected || !e.getClientRects().length)
+      return { error: "the approved button changed; take a new snapshot and ask the owner to approve again", code: "approval_state_changed" };
+  }
   const fire = (t) => e.dispatchEvent(new Event(t, { bubbles: true }));
+  const clickStart = r.action === "click" ? { url: location.href, focus: document.activeElement,
+    dialogs: document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open],.modal.in,.modal.show').length,
+    modalOpen: document.body?.classList?.contains?.('modal-open') || false, mutations: 0 } : null;
+  const clickObserver = clickStart && typeof MutationObserver === "function" ? new MutationObserver((records) => { clickStart.mutations += records.length; }) : null;
+  clickObserver?.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+  const finishClick = async (value) => {
+    const result = await value;
+    await new Promise((resolve) => setTimeout(resolve, r.batch ? 0 : 350));
+    clickObserver?.disconnect();
+    const url_changed = location.href !== clickStart.url, focus_changed = document.activeElement !== clickStart.focus;
+    const modalOpen = document.body?.classList?.contains?.('modal-open') || false;
+    const dialog_opened = document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open],.modal.in,.modal.show').length > clickStart.dialogs
+      || (!clickStart.modalOpen && modalOpen);
+    return { ...result, url_changed, dom_changed: clickStart.mutations > 0, mutation_count: clickStart.mutations, focus_changed, dialog_opened,
+      effect: url_changed ? "url_changed" : clickStart.mutations || focus_changed || dialog_opened ? "changed" : "none" };
+  };
   const pointerClick = (target, focus = false) => {
     const rect = target.getBoundingClientRect?.() || { left: 0, top: 0, width: 0, height: 0 };
     const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
@@ -690,21 +872,60 @@ export const MCP_ELEMENT = (r) => {
     else if (e.tagName === "INPUT" && (r.role === "combobox" || e.getAttribute("role") === "combobox" || ["aria-autocomplete", "aria-controls", "aria-owns", "aria-expanded"].some((a) => e.hasAttribute(a))
       || !!e.closest?.("select-component") || /(?:select2|choices|react[-_]?select|tom[-_]?select|chosen|autocomplete|combobox)/i.test(`${e.parentElement?.className || ""}`))) {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-      const keyEvent = (type, key, extra = {}) => e.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true, ...extra }));
+      const keyCode = (key) => key === "Enter" ? 13 : key === "Tab" ? 9 : key === "," ? 188 : key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0;
+      const keyEvent = (target, type, key, extra = {}) => {
+        const code = key === "," ? "Comma" : key === "Enter" || key === "Tab" ? key : key.length === 1 ? `Key${key.toUpperCase()}` : key;
+        const value = keyCode(key);
+        return target.dispatchEvent(new KeyboardEvent(type, { key, code, keyCode: value, which: value, charCode: type === "keypress" ? value : 0, bubbles: true, cancelable: true, ...extra }));
+      };
+      const tokenState = (input) => {
+        let host = input;
+        for (let i = 0; i < 5 && host?.parentElement; i++) {
+          host = host.parentElement;
+          if (host.getAttribute?.("role") === "combobox" || host.getAttribute?.("role") === "listbox") break;
+        }
+        const chips = [...(host?.querySelectorAll?.("[data-value],[data-token],[class*=chip],[class*=token],[class*=tag]") || [])]
+          .filter((node) => node !== input && !!`${node.textContent || node.getAttribute?.("aria-label") || ""}`.trim());
+        return { host, count: chips.length, children: host?.children?.length || 0,
+          texts: chips.map((node) => `${node.textContent || node.getAttribute?.("aria-label") || ""}`.replace(/\s+/g, " ").trim()) };
+      };
+      const tokenBefore = r.submit_key ? tokenState(e) : null;
       if (e.value) {
-        keyEvent("keydown", "Backspace");
+        keyEvent(e, "keydown", "Backspace");
         setter.call(e, "");
         e.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward", data: null }));
-        keyEvent("keyup", "Backspace");
+        keyEvent(e, "keyup", "Backspace");
       }
       for (const character of `${r.value}`) {
-        keyEvent("keydown", character);
-        keyEvent("keypress", character, { charCode: character.charCodeAt(0), which: character.charCodeAt(0) });
+        keyEvent(e, "keydown", character);
+        const before = typeof InputEvent === "function" ? new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: character }) : new Event("beforeinput", { bubbles: true, cancelable: true });
+        e.dispatchEvent(before);
         setter.call(e, `${e.value}${character}`);
         e.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: character }));
-        keyEvent("keyup", character);
+        keyEvent(e, "keypress", character);
+        keyEvent(e, "keyup", character);
       }
       fire("change");
+      if (r.submit_key) {
+        // Input events can synchronously replace a React-controlled input. Resolve that same named control again before
+        // sending the submit key, while staying in this page script and preserving the user's typed value.
+        const expected = r.fingerprint, all = document.querySelectorAll("*");
+        const candidates = [...all].filter((node) => node?.isConnected && node.getClientRects?.().length && node.tagName === "INPUT"
+          && (node.getAttribute("type") || "").toLowerCase() === (r.type || "")
+          && fp(node).role === (expected?.role || r.role || "input") && fp(node).name === (expected?.name ?? r.name));
+        const target = candidates.length === 1 ? candidates[0] : e.isConnected ? e : null;
+        let chipStateAfter = tokenBefore;
+        if (target) {
+          target.focus();
+          keyEvent(target, "keydown", r.submit_key);
+          if (r.submit_key !== "Tab") keyEvent(target, "keypress", r.submit_key);
+          keyEvent(target, "keyup", r.submit_key);
+          chipStateAfter = tokenState(target);
+        }
+        return { ok: true, value_set_now: target ? target.value === "" || target.value === r.value : e.value === r.value,
+          ...(r.submit_key ? { chip_created: !!target && (!!tokenBefore && (chipStateAfter.count > tokenBefore.count
+            || chipStateAfter.children > tokenBefore.children && `${chipStateAfter.host?.textContent || ""}`.includes(`${r.value}`))) } : {}) };
+      }
     }
     else {
       // as typing does: the browser's own insertText (beforeinput/input that React, Vue and masks hear), else the native
@@ -717,11 +938,20 @@ export const MCP_ELEMENT = (r) => {
       }
       fire("change");
     }
+    if (r.submit_key) {
+      const key = r.submit_key, value = key === "Enter" ? 13 : key === "Tab" ? 9 : 188;
+      const code = key === "," ? "Comma" : key;
+      const opts = { key, code, keyCode: value, which: value, bubbles: true, cancelable: true };
+      e.focus(); e.dispatchEvent(new KeyboardEvent("keydown", opts));
+      if (key !== "Tab") e.dispatchEvent(new KeyboardEvent("keypress", { ...opts, charCode: value }));
+      e.dispatchEvent(new KeyboardEvent("keyup", opts));
+      return { ok: true, value_set_now: e.value === r.value, chip_created: false };
+    }
   } else if (r.action === "select") {
     // AW-55: never opens the native picker (no focus, click, showPicker or debugger): the value is set as the browser's own
     // setter does (React's tracker sees it) and confirmed here; input/change go to the site's handlers only after this script
     // returned, so a slow change handler can never hold the operation (its effect shows in the readback)
-    const norm = (x) => `${x ?? ""}`.trim().toLowerCase();
+    const norm = (x) => `${x ?? ""}`.replace(/[\s\u00a0\u202f]+/g, " ").replace(/[\u2012-\u2015]/g, "-").trim().toLowerCase();
     const o = [...e.options].find((x) => x.value === r.value) || [...e.options].find((x) => norm(x.label) === norm(r.value) || norm(x.text) === norm(r.value));
     if (!o) return { error: "no such option", code: "invalid" };
     if (o.disabled) return { error: "that option is disabled", code: "invalid" };
@@ -732,15 +962,19 @@ export const MCP_ELEMENT = (r) => {
     return { ok: true, value: o.value, label: (o.label || o.text || "").trim().slice(0, 200), value_set_now: set, events: "dispatched_after_return" };
   } else if (r.action === "keypress") {
     e.focus();
-    const opts = { key: r.key, bubbles: true, cancelable: true };
-    const go = e.dispatchEvent(new KeyboardEvent("keydown", opts)); e.dispatchEvent(new KeyboardEvent("keyup", opts));
+    const keyCode = r.key === "Enter" ? 13 : r.key === "Tab" ? 9 : r.key === "," ? 188 : r.key.length === 1 ? r.key.toUpperCase().charCodeAt(0) : 0;
+    const code = r.key === "," ? "Comma" : r.key === "Enter" || r.key === "Tab" ? r.key : r.key.length === 1 ? `Key${r.key.toUpperCase()}` : r.key;
+    const opts = { key: r.key, code, keyCode, which: keyCode, bubbles: true, cancelable: true };
+    const go = e.dispatchEvent(new KeyboardEvent("keydown", opts));
+    if (r.key !== "Tab") e.dispatchEvent(new KeyboardEvent("keypress", { ...opts, charCode: keyCode }));
+    e.dispatchEvent(new KeyboardEvent("keyup", opts));
     if (go && r.key === "Enter" && e.tagName === "INPUT" && e.form) { if (e.form.requestSubmit) e.form.requestSubmit(); else e.form.submit(); }
   } else if (r.action === "click" && r.kind === "combobox_toggle") {
     const input = comboInputForToggle(), controlsId = r.comboboxControlsId || "", beforePopups = comboPopupRoots(e, input);
     const before = comboSelection(e, input), wasExpanded = comboExpanded(e, input, controlsId, beforePopups);
     pointerClick(e, true);
-    return (async () => {
-      const allowKeys = r.policy !== "web_read_only" && r.policy !== "linkedin_read_only";
+    return finishClick((async () => {
+      const allowKeys = r.policy !== "web_read_only";
       let changed = selectionChanged(before, comboSelection(e, input), [e, input], allowKeys);
       if (changed) return changed;
       if (wasExpanded) return { ok: true, opened_by: null, expanded: comboExpanded(e, input, controlsId, beforePopups) };
@@ -773,23 +1007,61 @@ export const MCP_ELEMENT = (r) => {
         if (altArrowExpanded) return { ok: true, opened_by: "keyboard_alt_arrow_down", expanded: true };
       }
       return { ok: true, opened_by: null, expanded: comboExpanded(e, input, controlsId, beforePopups) };
-    })();
+    })());
   } else if (r.action === "click" && isComboClear(e, r)) {
     const host = comboClearHost(e), input = comboControlIn(host);
     if (!input) return { error: "the combobox clear control has no matching widget", code: "stale_ref" };
     pointerClick(e, false);
-    return (async () => {
+    return finishClick((async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       const selection = comboSelection(input, input), hiddenIdPresent = selection.hidden_id_present;
       const cleared = !selection.selected_option && !hiddenIdPresent;
       return { ok: cleared, ...(cleared ? {} : { code: "clear_failed", message: "The combobox clear control did not remove its selected value; the owner must re-check the form." }),
         combobox_clear: true, cleared, selected_option: selection.selected_option, hidden_id_present: hiddenIdPresent };
-    })();
+    })());
   } else if (r.action === "click" && (r.comboboxOption || r.role === "option")) {
     pointerClick(e, false);
-    return { ok: true };
-  } else e.click();
+    return finishClick({ ok: true });
+  } else if (r.action === "click") {
+    // owner 16.11.2026: a bare e.click() on the Meta app wizard (a filter row, a visually hidden radio) changed nothing.
+    // A real mouse lands on whatever is on top at the target's centre and sends pointer/mouse down-up-click there, so the
+    // click goes to that topmost element when it belongs to the target (its child, its parent, or its label); a foreign
+    // overlay on top keeps the old direct click. A checkbox/radio whose state did not change gets the direct click too.
+    const rect = e.getBoundingClientRect?.() || { left: 0, top: 0, width: 0, height: 0 };
+    const top = rect.width > 0 && rect.height > 0 ? document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) : null;
+    const label = e.labels?.[0] || (e.id ? document.querySelector(`label[for="${CSS.escape(e.id)}"]`) : null) || e.closest?.("label");
+    const related = (x) => !!x && (x === e || e.contains(x) || x.contains(e) || (label && (label === x || label.contains(x) || x.contains(label))));
+    const toggle = e.tagName === "INPUT" && /^(checkbox|radio)$/i.test(e.type || "");
+    const before = toggle ? e.checked : null;
+    if (related(top)) pointerClick(top, false);
+    else if (!toggle && !(rect.width > 0 && rect.height > 0)) e.click();
+    else if (top) e.click();
+    else pointerClick(e, false);
+    if (toggle && e.checked === before && !(e.type === "radio" && before)) e.click();
+    return finishClick({ ok: true, hit: related(top) ? (top === e ? "target" : "topmost") : "direct", ...(toggle ? { checked: e.checked } : {}) });
+  }
   return { ok: true };
+};
+
+/** Page-local preflight for consequential actions on the AI Worker panel; never returns form values to MCP. */
+export const MCP_KRA_ACTION_CHECK = ({ selector, index, expected_url, action, key, submit_key, in_frame }) => {
+  // expected_url is the tab's address: a frame has its own, so a frame ref keeps to the same origin (frames are taken from the tab's origin only)
+  if (in_frame ? location.origin !== new URL(expected_url).origin : location.href !== expected_url) return { error: "navigation_changed", code: "stale_ref" };
+  const e = document.querySelectorAll(selector || "*")[Number(index) || 0];
+  if (!e || !e.isConnected || !e.getClientRects().length) return { error: "stale_ref", code: "stale_ref" };
+  const name = `${e.getAttribute("aria-label") || ""} ${e.innerText || e.textContent || ""} ${e.value || ""} ${e.getAttribute("title") || ""} ${e.getAttribute("name") || ""}`.replace(/\s+/g, " ").trim().slice(0, 200);
+  const risky = /(?:approve|send|publish|enable|start|run(?:\s+task)?|pause|disable|delete|archive|pay|top[\s-]?up|connect|disconnect|save(?:\s+settings)?|change\s+(?:password|keys?)|одобрить|утвердить|согласовать|отправить|опубликовать|включить|запустить|поставить\s+на\s+паузу|приостановить|отключить|удалить|архивировать|оплатить|пополнить|подключить|отсоединить|сохранить(?:\s+настройки)?|изменить\s+(?:пароль|ключи?)|схвалити|затвердити|надіслати|опублікувати|увімкнути|запустити|призупинити|вимкнути|видалити|архівувати|оплатити|поповнити|підключити|відключити|зберегти(?:\s+налаштування)?|змінити\s+(?:пароль|ключі?))/iu.test(name);
+  const form = e.form || e.closest?.("form") || (e.isContentEditable ? e.closest?.("form") : null);
+  const method = `${form?.getAttribute("method") || "get"}`.toLowerCase();
+  const submitter = e.matches?.('button:not([type]),button[type="submit"],input[type="submit"],input[type="image"]') === true;
+  const submitsPost = method === "post" && ((action === "click" && submitter) || (action === "keypress" && key === "Enter") || (action === "fill" && submit_key === "Enter") || (action === "select" && e.tagName === "SELECT") || action === "upload");
+  const fields = form ? [...form.querySelectorAll("input:not([type=hidden]),textarea,select,[contenteditable=true]")].map((field) => {
+    const type = `${field.getAttribute("type") || field.tagName}`.toLowerCase();
+    const identity = `${field.getAttribute("name") || ""}|${field.getAttribute("aria-label") || ""}|${field.getAttribute("placeholder") || ""}`;
+    const sensitive = /password|secret|token|api.?key|credit|card|one.?time|otp|code/i.test(`${identity} ${type} ${field.getAttribute("autocomplete") || ""}`);
+    return [identity, type, sensitive ? "[sensitive]" : `${field.value ?? field.innerText ?? ""}`];
+  }) : [];
+  return { label: name || `${e.tagName.toLowerCase()} control`, risky, submits_post: submitsPost, form_method: form ? method : "", form_state: JSON.stringify(fields) };
 };
 
 /** Runs in the page: the link of a ref is still there with the same address and name. */
@@ -831,24 +1103,24 @@ export const PASSWORD_FIELD_FILL = ({ index, name, value, expectedOrigin }) => {
   return { ok: true };
 };
 
-/** The origins a session's scope needs from the browser (the owner grants them once in the extension's window). */
+/** Exact origins for the hosts explicitly listed in this browser session. */
 export function mcpOrigins(policy, hosts) {
-  if (policy === "linkedin_read_only") return ["https://www.linkedin.com/*"];
-  return hosts.flatMap((h) => [`https://${h}/*`, `https://*.${h}/*`, `http://${h}/*`, `http://*.${h}/*`]);
+  if (policy === "linkedin_read_only") hosts = ["linkedin.com", "www.linkedin.com"];
+  return [...new Set((Array.isArray(hosts) ? hosts : []).map((h) => `${h}`.trim().toLowerCase()).filter(validMcpHost)
+    .flatMap((host) => [`https://${host}/*`, `http://${host}/*`]))];
 }
 
 class McpSession {
   /** deps: {ext, call(method, body, opts) — the agent's call over the node, log, changed() — repaint, dev (a local build: 127.0.0.1 with a port may be a scope)} */
-  constructor(deps, manager = null) {
-    this.manager = manager; this.x = deps.ext; this.callCore = deps.call; this.log = deps.log || (() => {}); this.changed = () => manager ? manager.changed() : (deps.changed || (() => {}))(); this.onOutcome = deps.onOutcome || (() => {}); this.dev = !!deps.dev;
+  constructor(deps, manager) {
+    this.manager = manager; this.x = deps.ext; this.callCore = deps.call; this.log = deps.log || (() => {}); this.changed = () => manager.changed(); this.onOutcome = deps.onOutcome || (() => {}); this.dev = !!deps.dev; this.debugTools = !!deps.debugTools;
     this.fetchImpl = deps.fetch || globalThis.fetch?.bind(globalThis);
     this.navMs = deps.navMs || NAV_MS; this.settleMs = deps.settleMs ?? 12000;
     this.vault = deps.vault || null; this.confirmPassword = deps.confirmPassword || null;
     this.passwordReceipts = new PasswordReceipts({ ext: this.x, onUpdate: (sessionId, receipt) => this.callCore("mcp_event", { session_id: sessionId,
       event: "receipt", operation_id: Number(receipt.operation_id), receipt }, { timeoutMs: 15000 }) });
     this.scriptMs = deps.scriptMs || SCRIPT_MS; this.deadlines = { ...DEADLINES, ...(deps.deadlines || {}) };
-    this.s = null; this.loaded = null; this.queue = Promise.resolve(); this._handovers = []; this.running = null; this.token = 0; this.opening = false; this.navigationEpoch = new Map();
-    this.passwordTabs = null;
+    this.s = null; this.loaded = null; this.queue = Promise.resolve(); this.running = null; this.token = 0; this.opening = false; this.navigationEpoch = new Map(); this.ownerTurns = new Map(); this.forceUniqueRefResolution = false;
     const x = this.x;
     this.onUpdated = (id, info) => {
       if (this.own(id) && (info.url || info.status === "loading")) this.navigationEpoch.set(id, (this.navigationEpoch.get(id) || 0) + 1);
@@ -883,7 +1155,7 @@ class McpSession {
 
   own(tabId) { return !!this.s && [...this.s.tabs.values()].includes(tabId); }
   /** A tab some live session of this browser works in — never unmarked by another instance (review 24.10.2026). */
-  heldByLiveSession(tabId) { return this.own(tabId) || (!!this.manager && [...this.manager.sessions.values()].some((m) => m !== this && m.own(tabId))); }
+  heldByLiveSession(tabId) { return this.own(tabId) || [...this.manager.sessions.values()].some((m) => m !== this && m.own(tabId)); }
   /** The browser listeners this instance added — removed with the session, so ended sessions leave none behind (review 24.10.2026). */
   dispose() {
     const x = this.x; clearTimeout(this.timer); clearTimeout(this.warnTimer);
@@ -891,10 +1163,24 @@ class McpSession {
   }
   scoped(url) {
     const s = this.s;
-    if (this.dev && s?.hosts.includes("127.0.0.1")) { try { const u = new URL(url); if (u.hostname === "127.0.0.1" && /^https?:$/.test(u.protocol)) return u.href; } catch { } }
+    let parsed;
+    try { parsed = new URL(url); } catch { return null; }
+    const host = parsed.hostname.toLowerCase();
+    if (!(s?.hosts || []).some((allowed) => `${allowed}`.toLowerCase() === host)) return null;
+    if (this.dev && s?.hosts.includes("127.0.0.1")) { if (host === "127.0.0.1" && /^https?:$/.test(parsed.protocol)) return parsed.href; }
     // the dev build only (smoke tests): an allowed test host on a local port, e.g. https://vault.example.com:57479 mapped to 127.0.0.1
-    if (this.dev) { try { const u = new URL(url); if (u.port && u.protocol === "https:" && (s?.hosts || []).includes(u.hostname)) return u.href; } catch { } }
-    return scopedUrl(url, s?.policy, s?.hosts || []);
+    if (this.dev && parsed.port && parsed.protocol === "https:") return parsed.href;
+    return scopedUrl(url, s?.policy, s?.hosts || [], { allowKraName: true });
+  }
+  attachmentScoped(url, pageUrl) {
+    let target, page;
+    try { target = new URL(url); page = new URL(pageUrl); } catch { return null; }
+    if (!/^https?:$/.test(target.protocol) || !/^https?:$/.test(page.protocol) || target.username || target.password || !this.scoped(page.href)) return null;
+    const scoped = this.scoped(target.href);
+    if (scoped) return scoped;
+    const targetHost = target.hostname.toLowerCase(), pageHost = page.hostname.toLowerCase();
+    if (targetHost !== pageHost && !targetHost.endsWith(`.${pageHost}`) && !pageHost.endsWith(`.${targetHost}`)) return null;
+    return target.href;
   }
   status() {
     const s = this.s; if (!s) return null;
@@ -903,11 +1189,13 @@ class McpSession {
       cap_at: s.capAt ? new Date(s.capAt).toISOString() : null, duration_minutes: s.duration || null, remaining_s: Math.max(0, Math.round((s.leaseUntil - Date.now()) / 1000)),
       ends_by: s.idleUntil && s.idleUntil < s.endsAt ? "idle" : "duration", warn: s.leaseUntil - Date.now() <= WARN_MS, extendable: !s.capAt || s.endsAt < s.capAt } : null;
     return { session_id: s.id, policy: s.policy, purpose: s.purpose || "browser", hosts: s.hosts, since: s.startedAt, tabs: s.tabs.size, tab_id: s.tabs.get(s.current) ?? null, attached: !!s.attached,
+      ...(s.handoverId ? { handover_id: s.handoverId } : {}),
       origin: s.origin || null, lease_until: new Date(s.leaseUntil).toISOString(), remaining_s: Math.max(0, Math.round((s.leaseUntil - Date.now()) / 1000)),
       ...(s.attached ? { title: s.title || "" } : {}), ...(life ? { life } : {}), ...(s.paused ? { paused: true } : {}) };
   }
   /** The label on the session's page: who works there, and near the end the warning with «Продлить» (owner only). */
   markText() {
+    if (this.s?.supportIndicator || this.s?.platformSupport) return { text: "Поддержка AI Worker работает в этом окне", stop: "Остановить", session_id: this.s.id };
     const s = this.s, base = s?.attached ? "AI Worker: ИИ работает в этой вкладке" : "AI Worker: ИИ работает в этом окне";
     const origin = s?.origin || "сайт не открыт", policy = s?.policy === "web_interactive" ? "действия разрешены" : s?.policy === "housekeeping" ? "служебный сеанс" : "только чтение";
     const left = s ? Math.max(0, s.leaseUntil - Date.now()) : 0, mins = Math.max(1, Math.ceil(left / 60000)), warn = left <= WARN_MS;
@@ -920,9 +1208,9 @@ class McpSession {
   pending() { const now = Date.now(); return this.handovers.filter((h) => h.expires > now).map((h) => ({ id: h.id, tab: h.tab, origin: h.origin, title: h.title, expires_at: new Date(h.expires).toISOString(), duration_minutes: h.duration || null })); }
 
   // ── state that outlives the service worker (storage.local) ──
-  get handovers() { return this.manager ? this.manager.handovers : this._handovers; }
-  set handovers(v) { if (this.manager) this.manager.handovers = v; else this._handovers = v; }
-  async load() { if (this.manager) return this.manager.load(); return this.loaded || Promise.resolve(); }
+  get handovers() { return this.manager.handovers; }
+  set handovers(v) { this.manager.handovers = v; }
+  async load() { return this.manager.load(); }
   async restore(k) {
     if (!k?.id) return;
     const alive = [];
@@ -933,23 +1221,18 @@ class McpSession {
       if (!k.attached && k.wrote) await this.markOwnWindowReleased(k.id);
       return;
     }
-    this.s = { ...k, tabs: new Map(alive), refs: new Map(k.refs || []), passwordTouched: !!k.passwordTouched, paused: !!k.paused };
+    this.s = { ...k, ...(k.policy === "linkedin_read_only" ? { policy: "web_interactive", hosts: ["linkedin.com"] } : {}),
+      tabs: new Map(alive), refs: new Map(k.refs || []), passwordTouched: !!k.passwordTouched, paused: !!k.paused };
     this.arm();
   }
   save() {
     const s = this.s; if (!s) return Promise.resolve();
-    if (this.manager) return this.manager.persist();
-    return this.x.storage.local.set({ [KEY]: { id: s.id, policy: s.policy, purpose: s.purpose || "browser", hosts: s.hosts, windowId: s.windowId, tabs: [...s.tabs], current: s.current, next: s.next, version: s.version,
-      refs: [...s.refs], leaseUntil: s.leaseUntil, startedAt: s.startedAt, attached: !!s.attached, origin: s.origin || null, title: s.title || "", wrote: !!s.wrote,
-      endsAt: s.endsAt || null, idleUntil: s.idleUntil || null, capAt: s.capAt || null, duration: s.duration || null, passwordTouched: !!s.passwordTouched, paused: !!s.paused, linkedinFilters: s.linkedinFilters || null } }).catch(() => {});
+    return this.manager.persist();
   }
   async passwordTabList() {
-    if (this.manager) {
-      if (!this.manager.passwordTabsPromise) this.manager.passwordTabsPromise = this.x.storage.session.get(PTABS_KEY).catch(() => ({})).then((o) => { this.manager.passwordTabsCache = Array.isArray(o?.[PTABS_KEY]) ? o[PTABS_KEY] : []; return this.manager.passwordTabsCache; });
-      return this.manager.passwordTabsPromise;
-    }
-    if (!this.passwordTabs) { const o = await this.x.storage.session.get(PTABS_KEY).catch(() => ({})); this.passwordTabs = Array.isArray(o?.[PTABS_KEY]) ? o[PTABS_KEY] : []; }
-    return this.passwordTabs;
+    if (!this.manager.passwordTabsPromise) this.manager.passwordTabsPromise = this.x.storage.session.get(PTABS_KEY).catch(() => ({})).then((o) => { this.manager.passwordTabsCache = Array.isArray(o?.[PTABS_KEY]) ? o[PTABS_KEY] : []; return this.manager.passwordTabsCache; });
+    await this.manager.passwordTabsPromise;
+    return this.manager.passwordTabsCache;
   }
   async passwordTabUsed(tabId) { return (await this.passwordTabList()).some((x) => x.tabId === tabId); }
   async markPasswordTab(tabId, origin) {
@@ -958,19 +1241,63 @@ class McpSession {
   }
   async clearPasswordTab(tabId) {
     const list = await this.passwordTabList(), next = list.filter((x) => x.tabId !== tabId);
-    if (next.length !== list.length) { this.passwordTabs = next; await this.x.storage.session.set({ [PTABS_KEY]: next }); }
+    if (next.length !== list.length) { this.manager.passwordTabsCache = next; await this.x.storage.session.set({ [PTABS_KEY]: next }); }
   }
-  saveHandovers() { return Promise.resolve(this.x.storage.local.set({ [HKEY]: this.handovers })).catch(() => {}); }
+  saveHandovers() { return Promise.resolve(this.x.storage.local.set({ [HKEY]: this.handovers, [HCHAT_KEY]: this.manager.handoverChats })).catch(() => {}); }
 
   async ownRecords() {
-    if (this.manager) {
-      if (!this.manager.ownRecordsPromise) this.manager.ownRecordsPromise = this.x.storage.local.get(OWN_KEY).catch(() => ({})).then((s) => { this.manager.ownRecordsCache = Array.isArray(s?.[OWN_KEY]) ? s[OWN_KEY] : []; return this.manager.ownRecordsCache; });
-      return this.manager.ownRecordsPromise;
-    }
-    const state = await this.x.storage.local.get(OWN_KEY).catch(() => ({}));
-    return Array.isArray(state?.[OWN_KEY]) ? state[OWN_KEY].filter((x) => Number.isInteger(x?.window_id) && x?.session_id && Array.isArray(x.tabs)) : [];
+    if (!this.manager.ownRecordsPromise) this.manager.ownRecordsPromise = this.x.storage.local.get(OWN_KEY).catch(() => ({})).then((s) => { this.manager.ownRecordsCache = Array.isArray(s?.[OWN_KEY]) ? s[OWN_KEY] : []; return this.manager.ownRecordsCache; });
+    await this.manager.ownRecordsPromise;
+    return this.manager.ownRecordsCache;
   }
-  async saveOwnRecords(records) { if (this.manager) this.manager.ownRecordsCache = records; await this.x.storage.local.set({ [OWN_KEY]: records }); }
+  async saveOwnRecords(records) { this.manager.ownRecordsCache = records; await this.x.storage.local.set({ [OWN_KEY]: records }); }
+  hostAllowed(url, hosts) {
+    try { const host = new URL(url).hostname.toLowerCase(); return hosts.some((allowed) => host === `${allowed}`.toLowerCase()); }
+    catch { return false; }
+  }
+  async reusableOwnTab(hosts) {
+    const records = [...await this.ownRecords()].filter((record) => record.released && !record.handed_over);
+    for (const record of records) for (const item of record.tabs) await this.monitorOwnTab(item.tab_id);
+    const fresh = await this.ownRecords();
+    const candidates = [];
+    for (const record of fresh) {
+      if (!record.released || record.handed_over) continue;
+      const window = await Promise.resolve(this.x.windows?.get?.(record.window_id)).catch(() => null);
+      if (!window) continue;
+      for (const item of record.tabs) {
+        const tab = await Promise.resolve(this.x.tabs.get(item.tab_id)).catch(() => null);
+        if (tab?.windowId === record.window_id && item.inspection_available && !item.handed_over && !item.human_modified && this.hostAllowed(tab.url || "", hosts))
+          candidates.push({ record, item, tab, opened: Date.parse(record.opened_at) || 0 });
+      }
+    }
+    candidates.sort((a, b) => b.opened - a.opened);
+    return candidates[0] ? { windowId: candidates[0].record.window_id, tabId: candidates[0].tab.id, record: candidates[0].record } : null;
+  }
+  async claimOwnWindow(record, sessionId) {
+    const records = await this.ownRecords();
+    const target = records.find((item) => item.window_id === record.window_id && item.session_id === record.session_id);
+    if (target) { target.session_id = sessionId; target.released = false; target.opened_at = new Date().toISOString(); await this.saveOwnRecords(records); }
+  }
+  async closeDuplicateOwnWindows(hosts, exceptWindowId, exceptTabId) {
+    const records = [...await this.ownRecords()].filter((record) => (record.released || record.window_id === exceptWindowId) && !record.handed_over);
+    for (const record of records) {
+      for (const item of record.tabs) await this.monitorOwnTab(item.tab_id);
+      const fresh = (await this.ownRecords()).find((item) => item.window_id === record.window_id);
+      if (!fresh || (!fresh.released && fresh.window_id !== exceptWindowId) || fresh.handed_over) continue;
+      const dupes = [];
+      for (const item of fresh.tabs) {
+        const tab = await Promise.resolve(this.x.tabs.get(item.tab_id)).catch(() => null);
+        if (item.tab_id !== exceptTabId && item.inspection_available && !item.handed_over && !item.human_modified
+          && tab?.windowId === fresh.window_id && this.hostAllowed(tab.url || "", hosts)) dupes.push(item.tab_id);
+      }
+      for (const tabId of dupes) { await Promise.resolve(this.x.tabs.remove(tabId)).catch(() => {}); await this.removeTrackedTab(tabId); }
+      const remaining = await Promise.resolve(this.x.tabs.query?.({ windowId: fresh.window_id })).catch(() => null);
+      if (dupes.length && Array.isArray(remaining) && !remaining.length) {
+        await Promise.resolve(this.x.windows?.remove?.(fresh.window_id)).catch(() => {});
+        await this.removeTrackedWindow(fresh.window_id);
+      }
+    }
+  }
   async registerOwnWindow(sessionId, windowId, tabIds) {
     const records = await this.ownRecords(); records.push({ window_id: windowId, session_id: sessionId, provenance: "extension_opened_mcp_window", opened_at: new Date().toISOString(), released: false, handed_over: false,
       tabs: tabIds.map((tab_id) => ({ tab_id, origin: null, human_modified: false, unsaved_form_data: false, inspection_available: false })) });
@@ -1146,7 +1473,12 @@ class McpSession {
     if (s.endsAt && s.leaseUntil - Date.now() > WARN_MS) { this.warnTimer = setTimeout(() => this.warnNow().catch(() => {}), s.leaseUntil - Date.now() - WARN_MS); this.warnTimer?.unref?.(); }
   }
   async warnNow() { const s = this.s; if (!s) return; const id = s.tabs.get(s.current); if (id != null) await this.mark(id); this.changed(); }
-  async expire() { await this.load(); if (this.s && Date.now() > this.s.leaseUntil + 5000) await this.close(null, { keep: !!this.s.wrote }); }
+  async expire() {
+    await this.load(); if (!this.s || Date.now() <= this.s.leaseUntil + 5000) return;
+    const id = this.s.id; await this.close(null, { keep: !!this.s.wrote });
+    // card 1688: a release the core queued while this browser was away gets its answer — the session is over here
+    await this.manager?.leaseEnded?.(id);
+  }
 
   /**
    * One operation at a time, in the order the node sent them; the outcome goes back once (repeated while the answer is lost).
@@ -1160,12 +1492,54 @@ class McpSession {
   async execute(op) {
     await this.load();
     let result = {}, failure = null, unknown = false;
-    const started = Date.now(), kind = opKind(op.action), limit = this.deadlines[kind];
+    const started = Date.now(), kind = op.action === "batch" ? "batch" : opKind(op.action), limit = op.action === "owner_turn"
+      ? (Math.max(1, Math.min(240, Number(op.args?.timeout_s ?? 180))) + 5) * 1000 : this.deadlines[kind];
     this.token++; if (op.action !== "release") this.running = op;
     if (op.action === "upload") { op.aborted = false; op.uploadAbort = new AbortController(); }
     let timer;
     try {
-      const work = op.action === "open" ? this.open(op) : op.action === "release" ? this.close(op.session_id, { keep: op.args?.keep_open === true }) : this.command(op);
+      const runOperation = () => op.action === "open" ? this.open(op) : op.action === "release" ? this.close(op.session_id, { keep: op.args?.keep_open === true }) : this.command(op);
+      // A handed-over tab the person left in the background is throttled by the browser (Firefox: page_unresponsive on every
+      // action, 20.11.2026): bring a handed-over tab to the front before non-debug actions; debug actions keep it in the background.
+      if (this.s?.attached && !["open", "release", "screenshot"].includes(op.action) && !op.action.startsWith("debug_")) {
+        const tab = await this.page().catch(() => null);
+        // only the tab inside its window: never pull the person's whole window to the front on every action
+        if (tab && !tab.active) { await Promise.resolve(this.x.tabs.update(tab.id, { active: true })).catch(() => {}); await new Promise((r) => setTimeout(r, 400)); }
+      }
+      let work = runOperation();
+      work = work.catch(async (e) => {
+        if (e?.code === "stale_ref" && !op._staleRefRetry && staleRefRetryAllowed(this, op)) {
+          op._staleRefRetry = true;
+          this.forceUniqueRefResolution = true;
+          try { return await runOperation(); } finally { this.forceUniqueRefResolution = false; }
+        }
+        if (e?.code !== "page_unresponsive" || op._pageRetry) throw e;
+        const tab = await this.page().catch(() => null);
+        const attachedWindow = this.s?.attached && tab?.windowId != null
+          ? await Promise.resolve(this.x.windows?.get?.(tab.windowId)).catch(() => null) : null;
+        const recovery = attachedRecoveryDecision(op.action, e, tab, attachedWindow);
+        if (this.s?.attached && recovery.retry) {
+          op._pageRetry = true;   // attached: activate only — never reload the person's tab (what was typed would be lost)
+          await Promise.resolve(this.x.tabs.update(tab.id, { active: true })).catch(() => {});
+          await new Promise((r) => setTimeout(r, 800));
+          try { return await runOperation(); }
+          catch (retryError) {
+            if (retryError?.code === "page_unresponsive") throw error("нужна видимая вкладка: страница не ответила после безопасного повтора", "visible_tab_required");
+            throw retryError;
+          }
+        }
+        if (!SAFE_RETRY_ACTIONS.has(op.action)) throw e;
+        op._pageRetry = true;
+        if (!tab || this.s?.attached) throw e;
+        await Promise.resolve(this.x.tabs.update(tab.id, { autoDiscardable: false })).catch(() => {});
+        if (await showAiWindowOnTop(this.x)) await Promise.resolve(this.x.windows?.update?.(tab.windowId, { focused: true })).catch(() => {});
+        await this.navigated(tab.id, () => this.x.tabs.reload(tab.id));
+        try { return await runOperation(); }
+        catch (retryError) {
+          if (retryError?.code === "page_unresponsive") throw error("нужна видимая вкладка: страница не ответила после безопасного повтора", "visible_tab_required");
+          throw retryError;
+        }
+      });
       const late = new Promise((_, rej) => { timer = setTimeout(() => {
         const beforeInsert = kind === "upload" && !op.insertStarted;
         const message = kind === "upload" ? `file upload timed out after ${limit / 1000} s in the browser (hop: extension); transfer cancelled${beforeInsert ? " before insertion" : "; whether the action happened is not known — check with snapshot"}`
@@ -1182,7 +1556,7 @@ class McpSession {
         || (PASSWORD_ACTIONS.has(op.action) ? ["page_unresponsive", "outcome_unknown"].includes(e?.code)
           : WRITE.has(op.action) && !["busy", "blocked_action", "stale_ref", "invalid", "session_lost", "session_expired", "out_of_scope"].includes(e?.code)));
       // AW-55: where it failed (page: the tab did not run the script; extension: its own deadline or refusal) and the tab's state
-      result = { error_code: e?.code || "error", stage: e?.code || "error", ...(e?.readback ? { readback: e.readback } : {}), lost_at: e?.layer || (e?.code === "timeout" ? "extension" : e?.code === "page_unresponsive" ? "page" : "extension"),
+      result = { error_code: e?.code || "error", stage: e?.code || "error", hint: mcpFailureHint(e?.code || "error", op.action), ...(e?.readback ? { readback: e.readback } : {}), ...(e?.debug ? { debug: e.debug } : {}), lost_at: e?.layer || (e?.code === "timeout" ? "extension" : e?.code === "page_unresponsive" ? "page" : "extension"),
         ...(e?.tab ? { tab: e.tab } : {}), ...(e?.nothing_done ? { nothing_done: true } : {}), ...(unknown ? { retry: "never_automatically: check with snapshot first, then ask the owner" } : {}) };
       if (e?.code === "attachments_not_loaded" && e?.details && typeof e.details === "object") result = { ...result, ...e.details };
       if (PASSWORD_ACTIONS.has(op.action)) result = { status: unknown ? "unknown" : "refused", error_code: e?.code || "error",
@@ -1197,8 +1571,13 @@ class McpSession {
         if (op.action === "upload") { op.aborted = true; op.uploadAbort?.abort(); }
       }
     } finally { clearTimeout(timer); if (this.running === op) this.running = null; }
-    try { this.onOutcome(failure); } catch { }
     if (failure) failure = redactMcpResult(failure);
+    let outcomeContext = null;
+    if (failure) {
+      const tab = await this.page().catch(() => null);
+      outcomeContext = { action: op.action, url: op.args?.url || tab?.url || "", event_id: `mcp-op-${op.id}` };
+    }
+    try { this.onOutcome(failure, op, outcomeContext); } catch { }
     for (let attempt = 0; attempt < 3; attempt++) {
       try { await this.callCore("mcp_complete", { id: op.id, result, ...(failure ? { error: failure } : {}), unknown }, { timeoutMs: 30000 }); return; }
       catch (e) {
@@ -1211,6 +1590,7 @@ class McpSession {
 
   // ── the session ──
   async open(op) {
+    if (op.policy === "linkedin_read_only") op = { ...op, policy: "web_interactive", allowed_hosts: ["linkedin.com", "www.linkedin.com"] };
     if (this.s && this.s.id === op.session_id) return this.opened();
     if (this.s) throw error("browser_session", "busy");
     if (this.manager && this.manager.activeCount(this) >= this.manager.cap) {
@@ -1222,34 +1602,46 @@ class McpSession {
         linkedinFilters: null, leaseUntil: Date.parse(op.lease_until) || Date.now() + 60000, startedAt: new Date().toISOString() };
       await this.save(); this.arm(); this.changed(); return this.opened();
     }
-    const hosts = Array.isArray(op.allowed_hosts) ? op.allowed_hosts.map((h) => `${h}`.toLowerCase()) : [];
-    if (!POLICIES.includes(op.policy) || (op.policy !== "linkedin_read_only" && !hosts.length)) throw error("invalid browser policy", "invalid_policy");
+    const hosts = Array.isArray(op.allowed_hosts) ? op.allowed_hosts.map((h) => `${h}`.trim().toLowerCase()) : [];
+    if (!POLICIES.includes(op.policy) || !hosts.length || hosts.length > 10 || hosts.some((host) => !validMcpHost(host)))
+      throw error("invalid browser policy or allowed_hosts", "invalid_policy");
     if (op.args?.attach) return this.attach(op, hosts);
     const origins = mcpOrigins(op.policy, hosts);
     if (!(await Promise.resolve(this.x.permissions.contains({ origins })).catch(() => false))) {
-      this.onPermission?.({ domains: op.policy === "linkedin_read_only" ? ["linkedin.com"] : hosts, origins });
-      throw error(`the owner has not given the extension access to ${op.policy === "linkedin_read_only" ? "linkedin.com" : hosts.join(", ")}: he presses «Разрешить доступ к сайтам» in the extension's window, then open the session again`, "permission_required");
+      this.onPermission?.({ domains: hosts, origins });
+      throw error(`the browser has not granted access to the exact session hosts ${hosts.join(", ")}. Open the AI Worker extension popup and allow only those listed hosts, then repeat browser_open. Do not enable access to all sites.`, "permission_required");
     }
-    let windowId = null, tabId = null;
-    if (this.x.windows?.create) {
-      // in front, once (AW-48): focused:false put the window BEHIND the owner's one, so he never saw the session
-      const w = await this.x.windows.create({ url: "about:blank", focused: true, type: "normal", state: "normal", width: 1280, height: 900 });
+    let windowId = null, tabId = null, reused = false;
+    const reuse = await this.reusableOwnTab(hosts);
+    if (reuse) {
+      ({ windowId, tabId } = reuse); reused = true;
+      await this.closeDuplicateOwnWindows(hosts, windowId, tabId);
+      await this.claimOwnWindow(reuse.record, op.session_id);
+    }
+    const showOnTop = await showAiWindowOnTop(this.x);
+    if (!reused && this.x.windows?.create) {
+      const w = await this.x.windows.create({ url: "about:blank", focused: showOnTop, type: "normal", state: "normal", width: 1280, height: 900 });
       windowId = w.id; tabId = w.tabs?.[0]?.id ?? (await this.x.tabs.query({ windowId }))[0]?.id;
       Promise.resolve(this.x.windows.update?.(windowId, { drawAttention: true })).catch(() => {});
-    } else { const t = await this.x.tabs.create({ url: "about:blank", active: false }); tabId = t.id; windowId = t.windowId; }
+    } else if (!reused) { const t = await this.x.tabs.create({ url: "about:blank", active: false }); tabId = t.id; windowId = t.windowId; }
     await Promise.resolve(this.x.tabs.update(tabId, { autoDiscardable: false })).catch(() => {});
-    this.s = { id: op.session_id, policy: op.policy, hosts, windowId, tabs: new Map([[1, tabId]]), current: 1, next: 2, version: 0, refs: new Map(), linkedinFilters: null, origin: null,
+    if (reused && showOnTop) await Promise.resolve(this.x.windows?.update?.(windowId, { focused: true })).catch(() => {});
+    this.s = { id: op.session_id, policy: op.policy, hosts, kraName: hosts.some(isKraNameHost), windowId, tabs: new Map([[1, tabId]]), current: 1, next: 2, version: 0, refs: new Map(), linkedinFilters: null, origin: null,
+      focusedOnOpen: showOnTop,
+      platformSupport: op.args?.platform_support === true,
+      supportIndicator: op.args?.support_indicator === true,
+      confirmPlatformSupportActions: op.args?.platform_support === true,
       leaseUntil: Date.parse(op.lease_until) || Date.now() + 300000, startedAt: new Date().toISOString() };
-    await this.registerOwnWindow(op.session_id, windowId, [tabId]);
+    if (!reused) await this.registerOwnWindow(op.session_id, windowId, [tabId]);
     await this.save(); this.arm(); this.changed();
-    return this.opened();
+    return { ...this.opened(), ...(reused ? { reused: true, tabs: [{ tab_id: 1, url: (await this.x.tabs.get(tabId)).url || "about:blank" }] } : { reused: false }) };
   }
   opened() {
     const s = this.s;
     if (s.purpose === "housekeeping") return { session_id: s.id, browser: "client", purpose: "housekeeping", window: "none", note: "this short session can only list or close eligible extension-opened MCP windows" };
     if (s.attached) return { session_id: s.id, browser: "client", window: "handed_over_tab", tabs: [{ tab_id: 1, url: s.url || null, title: s.title || "" }], policy: s.policy, allowed_hosts: s.hosts,
       note: "the owner's own tab: only this tab, no new tabs; his navigating away or closing it ends the session; release leaves the tab and its form as they are" };
-    return { session_id: s.id, browser: "client", window: "own", focused: true, tabs: [...s.tabs.keys()].map((n) => ({ tab_id: n, url: "about:blank" })), policy: s.policy, allowed_hosts: s.hosts };
+    return { session_id: s.id, browser: "client", window: "own", focused: s.focusedOnOpen === true, tabs: [...s.tabs.keys()].map((n) => ({ tab_id: n, url: "about:blank" })), policy: s.policy, allowed_hosts: s.hosts };
   }
   /** browser_open attach:"handed_over": the tab the owner handed over (its id never leaves the browser), still on that site. */
   async attach(op, hosts) {
@@ -1258,7 +1650,10 @@ class McpSession {
     if (!h) throw error("handover_not_found: this browser has no such hand-over (expired, revoked or handed over in another browser): ask the owner to press «Передать эту вкладку ИИ» again", "handover_not_found");
     const t = await Promise.resolve(this.x.tabs.get(h.tab)).catch(() => null);
     if (!t) { await this.revoke(id, "tab_closed"); throw error("handover_tab_gone: the owner closed the tab he handed over", "handover_not_found"); }
-    this.s = { id: op.session_id, policy: op.policy, hosts, windowId: t.windowId, tabs: new Map([[1, t.id]]), current: 1, next: 2, version: 0, refs: new Map(), linkedinFilters: null,
+    this.s = { id: op.session_id, policy: op.policy, hosts, kraName: hosts.some(isKraNameHost), windowId: t.windowId, tabs: new Map([[1, t.id]]), current: 1, next: 2, version: 0, refs: new Map(), linkedinFilters: null, handoverId: id,
+      platformSupport: op.args?.platform_support === true,
+      supportIndicator: op.args?.support_indicator === true,
+      confirmPlatformSupportActions: op.args?.platform_support === true,
       leaseUntil: Date.parse(op.lease_until) || Date.now() + 300000, startedAt: new Date().toISOString(), attached: true, origin: h.origin, title: t.title || "", url: null, ...lifeOf(op) };
     const url = this.scoped(t.url || "");
     if (!url) { this.s = null; throw error(`out_of_scope: the handed-over tab is on ${h.origin}, outside allowed_hosts`, "out_of_scope"); }
@@ -1267,9 +1662,10 @@ class McpSession {
     if (!(await Promise.resolve(this.x.permissions.contains({ origins })).catch(() => false))) {
       this.s = null;
       this.onPermission?.({ domains: [new URL(h.origin).hostname], origins });
-      throw error(`the owner has not given the extension access to ${h.origin}: he presses «Разрешить доступ к сайтам» in the extension's window, then open the session again`, "permission_required");
+      throw error(`the browser has not granted access to the handed-over tab's exact host ${new URL(h.origin).hostname}. Open the AI Worker extension popup and allow only that host, then repeat browser_open.`, "permission_required");
     }
     this.s.url = url;
+    this.manager.handoverChats[String(t.id)] = id;
     this.handovers = this.handovers.filter((x) => x.id !== id); await this.saveHandovers();
     await this.save(); this.arm(); await this.mark(t.id); this.changed();
     return this.opened();
@@ -1284,6 +1680,7 @@ class McpSession {
     const s = this.s;
     if (!s || (id && s.id !== id)) return { released: true };
     s.closing = true; this.s = null; clearTimeout(this.timer);
+    for (const [operationId, pending] of this.ownerTurns) { clearTimeout(pending.timer); this.ownerTurns.delete(operationId); pending.resolve({ status: "cancelled", result: "cancelled" }); }
     for (const tabId of s.tabs.values()) this.navigationEpoch.delete(tabId);
     if (this.manager) await this.manager.dropSession(s.id);
     else await this.x.storage.local.remove(KEY).catch(() => {});
@@ -1344,11 +1741,40 @@ class McpSession {
     if (!t) throw error("tab_closed", "stale_tab");
     return t;
   }
+  async requireHostPermission(tabId) {
+    const tab = await Promise.resolve(this.x.tabs.get(tabId)).catch(() => null);
+    if (!tab) throw error("tab_closed", "stale_tab");
+    const url = tab.url || "";
+    const scoped = this.scoped(url);
+    if (!scoped) {
+      let host = ""; try { host = new URL(url).hostname; } catch { }
+      throw error(host ? `the extension cannot read ${host}: that exact host is outside this session's allowed_hosts` : "the extension cannot read this browser page", "out_of_scope");
+    }
+    const target = new URL(scoped);
+    const permission = { domains: [target.hostname], origins: [`${target.origin}/*`] };
+    this.onPermission?.(permission);
+    throw error(`the browser denied extension access to ${target.hostname}, which is explicitly in this session's allowed_hosts. Open the AI Worker extension popup and allow only that listed host; if the browser requires it, add only ${target.hostname} in the extension's Site access settings. Do not enable access to all sites. Retry the browser command after granting it; no page content was read.`, "permission_required");
+  }
   /**
    * A page function in the tab, never waited for longer than ms (AW-52): a frozen or sleeping tab, a page stuck in its own
    * script or showing a dialog never runs it — that is `page_unresponsive` with the tab's state, not an endless wait.
    */
   async run(tabId, func, arg, ms = this.scriptMs) {
+    if (func === SNAPSHOT_RAW || func === RESOLVE_REF || func === MCP_ELEMENT || func === MCP_BATCH_TARGET || func === MCP_BATCH_READ_TEXT) {
+      let timer;
+      const preload = Promise.resolve().then(() => this.x.scripting.executeScript({ target: { tabId }, files: ["program/element-fingerprint.js"] }));
+      const late = {};
+      try {
+        const result = await Promise.race([preload, new Promise((resolve) => { timer = setTimeout(() => resolve(late), ms); })]);
+        if (result === late) {
+          preload.catch(() => {});
+          const e = error(await this.unresponsive(tabId, ms, func === MCP_ELEMENT), "page_unresponsive"); e.layer = "page"; e.tab = this.lastTab; e.acted = func === MCP_ELEMENT; throw e;
+        }
+      } catch (e) {
+        if (/Cannot access|Missing host permission|permission to access/i.test(`${e?.message || e}`)) await this.requireHostPermission(tabId);
+        throw e;
+      } finally { clearTimeout(timer); }
+    }
     let r, timer;
     const call = Promise.resolve().then(() => this.x.scripting.executeScript({ target: { tabId }, func, args: arg === undefined ? [] : [arg] }));
     const LATE = {}, late = new Promise((res) => { timer = setTimeout(() => res(LATE), ms); });
@@ -1356,14 +1782,31 @@ class McpSession {
       r = await Promise.race([call, late]);
       if (r === LATE) { call.catch(() => {}); const e = error(await this.unresponsive(tabId, ms, func === MCP_ELEMENT), "page_unresponsive"); e.layer = "page"; e.tab = this.lastTab; e.acted = func === MCP_ELEMENT; throw e; }
     }
-    catch (e) { const m = `${e?.message || e}`; if (/Cannot access|Missing host permission|permission to access/i.test(m)) throw error("the extension has no access to this page", "out_of_scope"); throw e; }
+    catch (e) { const m = `${e?.message || e}`; if (/Cannot access|Missing host permission|permission to access/i.test(m)) await this.requireHostPermission(tabId); throw e; }
     finally { clearTimeout(timer); }
     const first = Array.isArray(r) ? r[0] : null;
-    if (first?.error) throw new Error(`${first.error?.message || first.error}`);
-    return first ? first.result : null;
+    if (first?.error) {
+      const pageError = new Error(`${first.error?.message || first.error}`);
+      if (/Cannot access|Missing host permission|permission to access/i.test(pageError.message)) await this.requireHostPermission(tabId);
+      throw pageError;
+    }
+    const result = first ? first.result : null;
+    if (result?.error) throw Object.assign(error(result.error, result.code || "unknown"), result.debug ? { debug: result.debug } : {});
+    return result;
   }
   async runFrame(tabId, frameId, func, arg, ms = this.scriptMs) {
     let r, timer;
+    if (func === SNAPSHOT_RAW || func === RESOLVE_REF || func === MCP_ELEMENT) {
+      const preload = Promise.resolve().then(() => this.x.scripting.executeScript({ target: { tabId, frameIds: [Number(frameId)] }, files: ["program/element-fingerprint.js"] }));
+      const late = {}; let preloadTimer;
+      try {
+        const loaded = await Promise.race([preload, new Promise((resolve) => { preloadTimer = setTimeout(() => resolve(late), ms); })]);
+        if (loaded === late) {
+          preload.catch(() => {});
+          const e = error(await this.unresponsive(tabId, ms, func === MCP_ELEMENT), "page_unresponsive"); e.layer = "page"; e.tab = this.lastTab; e.acted = func === MCP_ELEMENT; throw e;
+        }
+      } finally { clearTimeout(preloadTimer); }
+    }
     const call = Promise.resolve().then(() => this.x.scripting.executeScript({ target: { tabId, frameIds: [Number(frameId)] }, func, args: arg === undefined ? [] : [arg] }));
     try {
       r = await Promise.race([call, new Promise((_, reject) => { timer = setTimeout(() => reject(error("password field did not answer in its frame", "page_unresponsive")), ms); })]);
@@ -1371,6 +1814,11 @@ class McpSession {
     const first = Array.isArray(r) ? r[0] : null;
     if (first?.error) throw error("password field could not be inspected in its frame", "out_of_scope");
     return first?.result || null;
+  }
+  async runRef(tabId, ref, func, arg, ms = this.scriptMs) {
+    return Number.isInteger(Number(ref?.frameId)) && Number(ref.frameId) > 0
+      ? this.runFrame(tabId, Number(ref.frameId), func, arg, ms)
+      : this.run(tabId, func, arg, ms);
   }
   async runAllFrames(tabId, func, arg, ms = this.scriptMs) {
     let r, timer;
@@ -1406,7 +1854,10 @@ class McpSession {
     if (!this.s) return null;
     const t = await Promise.resolve(this.x.tabs.get(tabId)).catch(() => null);
     if (!t || !/^https?:/.test(t.url || "") || !this.scoped(t.url)) return null;
-    return this.run(tabId, MCP_MARK, { on: true, ...this.markText() }, MARK_MS).catch(() => null);
+    return this.run(tabId, MCP_MARK, { on: true, ...this.markText() }, MARK_MS).catch((e) => {
+      if (e?.code === "permission_required" || e?.code === "out_of_scope") throw e;
+      return null;
+    });
   }
   /** The site sent a session tab outside the scope: stopped there, never read; the next command says so. */
   watch(tabId, url) {
@@ -1437,7 +1888,7 @@ class McpSession {
     try { await start(); await p; }
     catch (e) {
       if (e?.name !== "TimeoutError") throw e;
-      const doc = await this.run(tabId, DOC_LOOK).catch(() => null);
+      const doc = await this.run(tabId, DOC_LOOK).catch((e) => { if (e?.code === "permission_required" || e?.code === "out_of_scope") throw e; return null; });
       if (!doc || (doc.ready === "loading" && doc.text < 200)) throw error(`the page did not open within ${this.navMs / 1000} s`, "navigation_timeout");
       warning = { warning: `navigation_timeout: the page did not report load within ${this.navMs / 1000} s, but it is shown (readyState ${doc.ready}, ${doc.text} characters)` };
     } finally { clearTimeout(timer); x.tabs.onUpdated.removeListener(upd); x.tabs.onRemoved.removeListener(rem); }
@@ -1449,7 +1900,7 @@ class McpSession {
   }
   /** As on the server (AW-34/35): an empty page, an HTTP error or an anti-bot check is said, a browser check is waited for. */
   async pageState(tabId, settleMs = this.settleMs) {
-    const look = () => this.run(tabId, DOC_LOOK).catch(() => null);
+    const look = () => this.run(tabId, DOC_LOOK).catch((e) => { if (e?.code === "permission_required" || e?.code === "out_of_scope") throw e; return null; });
     let doc = await look();
     if (doc?.check) settleMs = Math.max(settleMs, 25000);
     for (const until = Date.now() + settleMs; (!doc || (doc.text === 0 && !doc.title) || (doc.check && doc.text < 400)) && Date.now() < until;) { await sleep(500); doc = await look(); }
@@ -1516,18 +1967,297 @@ class McpSession {
               : descriptionStatus === "not_present" ? { hint: "LinkedIn showed no description block; this does not establish that the job is closed." } : {}) };
   }
 
+  /** The panel check belongs to the page that is open, not to the session's list of hosts; an unreadable address is checked too. */
+  onKraName(tab) {
+    try { return isKraNameHost(new URL(this.current(tab)).hostname); } catch { return true; }
+  }
+
+  async confirmKraNameAction(action, args, ref, tab, op) {
+    const resolved = await this.runRef(tab.id, ref, RESOLVE_REF, ref);
+    if (resolved?.error) throw error(resolved.error, resolved.code || "stale_ref");
+    const locator = { selector: resolved.selector || ref.selector, index: resolved.index ?? ref.index, expected_url: tab.url, action,
+      ...(Number(ref?.frameId) > 0 ? { in_frame: true } : {}),
+      ...(args.key ? { key: args.key } : {}), ...(args.submit_key ? { submit_key: args.submit_key } : {}) };
+    const before = await this.runRef(tab.id, ref, MCP_KRA_ACTION_CHECK, locator);
+    if (before?.error) throw error(before.error, before.code || "stale_ref");
+    const panelHost = isKraNameHost(new URL(this.current(tab)).hostname);
+    const needsOwner = panelHost && (before.risky || before.submits_post);
+    const checkHash = shortHash(JSON.stringify(before));
+    const description = `${before.label}`.slice(0, 300);
+    const batchFields = Number.isInteger(op?.batch_index) ? { batch_index: op.batch_index, batch_step: op.batch_step } : {};
+    const checked = await this.callCore("mcp_event", { session_id: this.s.id, event: "kra_action_check", operation_id: Number(op?.id), action, args, ...batchFields,
+      check_hash: checkHash, requires_confirmation: needsOwner, ...(needsOwner ? { description } : {}) }, { timeoutMs: 15000 });
+    if (checked?.checked !== true) throw error("core не принял проверку целевого элемента панели kra.name", "client_action_check_failed");
+    if (checked.owner_approved === true) return true;
+    if (needsOwner) {
+      if (!this.confirmPassword) throw error("подтверждение владельца в расширении недоступно; действие не выполнено", "confirmation_unavailable");
+      const approved = await this.confirmPassword({ action: "kra_name_action", top_origin: new URL(this.current(tab)).origin, label: description,
+        requester: "aiworker", operation: action, target: before.label, submits_post: before.submits_post === true, timeout_ms: 120000 });
+      if (!approved?.confirmed) throw error("владелец не подтвердил действие на панели kra.name", "owner_cancelled");
+      const fresh = await this.runRef(tab.id, ref, MCP_KRA_ACTION_CHECK, locator);
+      if (fresh?.error || shortHash(JSON.stringify(fresh)) !== checkHash)
+        throw error("страница или форма изменилась после подтверждения владельца; снимите новый snapshot и запросите подтверждение повторно", "approval_state_changed");
+      const receipt = await this.callCore("mcp_event", { session_id: this.s.id, event: "action_approved", operation_id: Number(op?.id), action, args, ...batchFields, check_hash: checkHash }, { timeoutMs: 15000 });
+      if (receipt?.approved !== true) throw error("core не подтвердил локальное разрешение владельца для этого действия", "client_confirmation_invalid");
+    }
+    return needsOwner;
+  }
   async command(op) {
+    if (Object.prototype.hasOwnProperty.call(op.args || {}, "allow_focus") && (op.action !== "screenshot" || typeof op.args.allow_focus !== "boolean"))
+      throw error("allow_focus is a boolean option available only for screenshot", "invalid_argument");
     const s = this.s;
     if (!s || s.id !== op.session_id) throw error("session_lost", "session_lost");
     if (Date.now() > s.leaseUntil) { await this.close(); throw error("session_expired", "session_expired"); }
     if (s.paused) throw Object.assign(error("paused_by_owner: the owner paused this session (Пауза); nothing was done — wait until he presses «Продолжить» or ask him", "busy"), { nothing_done: true });
     s.leaseUntil = Date.parse(op.lease_until) || s.leaseUntil; Object.assign(s, lifeOf(op)); this.arm();
+    if (op.action.startsWith("debug_")) {
+      if (!this.debugTools || !["debug_eval", "debug_click", "debug_type", "debug_screenshot"].includes(op.action)) throw error("unsupported_action", "unsupported_action");
+      return this.debugCommand(op.action, op.args || {});
+    }
     if (op.action === PASSWORD_RECEIPT_ACTION) return this.action(op.action, op.args || {}, op);
     const activeTab = await this.page().catch(() => null);
     if (activeTab?.url) { try { s.origin = new URL(this.scoped(activeTab.url) || "").origin; } catch { s.origin = null; } }
+    if (op.action === "batch") {
+      if (s.policy !== "web_interactive" && (op.args?.steps || []).some((step) => ["fill", "select", "check"].includes(step?.action)))
+        throw error("batch fill/select/check needs web_interactive policy", "permission_denied");
+      return this.batch(op.args || {}, op);
+    }
     const r = await this.action(op.action, op.args || {}, op);
     await this.save();
     return r;
+  }
+  validateBatch(args) {
+    if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).some((key) => !["steps", "confirm_token"].includes(key))
+      || !Array.isArray(args.steps) || !args.steps.length || args.steps.length > 200) throw error("batch needs 1-200 valid steps", "invalid_argument");
+    for (const [index, step] of args.steps.entries()) {
+      if (!step || typeof step !== "object" || Array.isArray(step) || typeof step.action !== "string") throw error(`batch step ${index} is invalid`, "invalid_argument");
+      const action = step.action, targetKeys = ["ref", "selector"];
+      if (!["click", "fill", "select", "check", "wait", "read"].includes(action)) throw error(`batch step ${index} has unsupported action`, "invalid_argument");
+      const allowed = action === "wait" ? ["action", "ms"] : action === "fill" || action === "select" ? ["action", ...targetKeys, "value"]
+        : action === "check" ? ["action", ...targetKeys, "checked"] : action === "read" ? ["action", ...targetKeys, "limit"] : ["action", ...targetKeys];
+      if (Object.keys(step).some((key) => !allowed.includes(key))) throw error(`batch step ${index} has unexpected fields`, "invalid_argument");
+      if (action === "wait") {
+        if (step.ms !== undefined && (!Number.isInteger(step.ms) || step.ms < 0 || step.ms > 3000)) throw error(`batch step ${index} wait ms must be 0-3000`, "invalid_argument");
+        continue;
+      }
+      if ((typeof step.ref === "string" && step.ref.length > 80) || (step.ref !== undefined && (typeof step.ref !== "string" || !step.ref))
+        || (step.selector !== undefined && (typeof step.selector !== "string" || !step.selector.trim() || step.selector.length > 1000))
+        || (!!step.ref === !!step.selector)) throw error(`batch step ${index} needs exactly one ref or selector`, "invalid_argument");
+      if (step.selector && !(step.selector.startsWith("xpath:") ? step.selector.length > 6 : true)) throw error(`batch step ${index} has invalid selector`, "invalid_argument");
+      if (action === "fill" && (typeof step.value !== "string" || step.value.length > 5000)) throw error(`batch step ${index} fill value must be text up to 5000 characters`, "invalid_argument");
+      if (action === "select" && (typeof step.value !== "string" || step.value.length > 200)) throw error(`batch step ${index} select value must be text up to 200 characters`, "invalid_argument");
+      if (action === "check" && typeof step.checked !== "boolean") throw error(`batch step ${index} check needs checked=true or false`, "invalid_argument");
+      if (action === "read" && step.limit !== undefined && (!Number.isInteger(step.limit) || step.limit < 1 || step.limit > 4000)) throw error(`batch step ${index} read limit must be 1-4000`, "invalid_argument");
+    }
+    return args.steps;
+  }
+  async batchTarget(step, index, op, tab) {
+    const s = this.s;
+    if (step.ref) return this.refOf({ ref: step.ref }, tab);
+    const snapshot = step.action === "read" ? null : await this.run(tab.id, SNAPSHOT_RAW);
+    const raw = step.selector.startsWith("xpath:") ? step.selector.slice(6) : step.selector;
+    const found = await this.run(tab.id, MCP_BATCH_TARGET, { selector: raw, xpath: step.selector.startsWith("xpath:") ? raw : null });
+    if (found?.error) throw error(found.error, found.code || "invalid_selector");
+    let target = found;
+    if (step.action !== "read") {
+      const candidates = step.action === "fill" || step.action === "select" || step.action === "check"
+        ? (snapshot?.controls || []) : [...(snapshot?.targets || []), ...(snapshot?.controls || [])];
+      const described = candidates.find((candidate) => Number(candidate.element_index) === Number(found.index));
+      if (!described) throw error("selector target is not an actionable visible control in the current snapshot", "blocked_action");
+      if (described.tag !== found.tag || (described.type || "") !== (found.type || "")
+        || (described.fingerprint?.path_hash && found.fingerprint?.path_hash && described.fingerprint.path_hash !== found.fingerprint.path_hash))
+        throw error("the selector target changed after the current snapshot", "stale_ref");
+      const safeUrl = described.url ? this.scoped(described.url) : null;
+      if (described.url && !safeUrl) throw error("selector link is outside the selected browser hosts", "blocked_url");
+      const logout = LOGOUT_LABEL.test(`${described.name || ""}`) || /(?:^|\/)(?:logout|log-out|signout|sign-out)(?:\/|$)/i.test(`${described.url || ""}`);
+      // Use the same semantic name, danger and secret flags as an ordinary fresh snapshot ref.
+      target = { ...found, ...described, selector: "*", index: found.index, element_index: found.index,
+        tag: described.tag || found.tag, type: described.type || found.type, role: described.role || found.role, name: described.name || found.name,
+        fingerprint: described.fingerprint || found.fingerprint, kind: described.kind || "action", danger: described.danger === true || logout,
+        secret: described.secret === true, ...(safeUrl ? { url: safeUrl, rawUrl: described.url } : {}) };
+    }
+    const refId = `__batch_${op.id}_${index}`;
+    const ref = { ...target, tab: s.current, page: tab.url, version: s.version };
+    s.refs.set(refId, ref);
+    return { ...ref, refId };
+  }
+  async batch(args, op) {
+    const steps = this.validateBatch(args), s = this.s, operationToken = this.token;
+    const assertBatchActive = () => {
+      if (this.token !== operationToken || this.running !== op)
+        throw error("batch operation ended while a step was in flight; inspect the page before any retry", "outcome_unknown");
+    };
+    const initial = await this.page(); assertBatchActive();
+    if (!this.scoped(initial.url || "")) throw error("current page is outside the selected browser hosts", "out_of_scope");
+    const reports = [], syntheticRefs = [];
+    let failureIndex = -1;
+    const checkScope = async () => {
+      assertBatchActive();
+      const page = await this.page(), scoped = this.scoped(page.url || "");
+      assertBatchActive();
+      if (!scoped) throw error("batch stopped because the current page is outside the selected browser hosts", "out_of_scope");
+      if (page.status === "loading") await this.navigated(page.id, async () => {});
+      assertBatchActive();
+      const current = await this.page(); assertBatchActive(); return current;
+    };
+    const requireSuccessfulReadback = (action, result, requestedChecked = undefined) => {
+      if (result?.ok === false) throw error(result.message || "the page action reported failure", result.code || "action_failed");
+      if ((action === "fill" || action === "select") && result?.value_set !== true)
+        throw error(result?.hint || "the page did not confirm the requested field value", "readback_failed");
+      if (action === "check" && result?.checked !== requestedChecked)
+        throw error("the checkbox state did not match the requested state after the click", "readback_failed");
+      if (result?.selection_set === false) throw error(result.message || "the page selected a different option", result.code || "readback_failed");
+    };
+    for (let index = 0; index < steps.length; index++) {
+      const step = steps[index];
+      const authorization = { checked: false };
+      const stepStarted = Date.now();
+      let result;
+      try {
+        assertBatchActive();
+        if (s.paused) throw Object.assign(error("paused_by_owner: the owner paused this session (Пауза); no later batch action was run — wait until he presses «Продолжить» or ask him", "busy"), { nothing_done: true });
+        if (s.policy !== "web_interactive" && ["fill", "select", "check"].includes(step.action))
+          throw error("batch fill/select/check needs web_interactive policy", "permission_denied");
+        const page = await checkScope();
+        if (step.action === "wait") {
+          const ms = clamp(step.ms ?? 0, 0, 3000); if (ms) await sleep(ms);
+          assertBatchActive();
+          if (s.paused) throw Object.assign(error("paused_by_owner: the owner paused this session (Пауза); no later batch action was run", "busy"), { nothing_done: true });
+          const current = await this.page(); assertBatchActive();
+          result = { url: this.current(current), waited_ms: ms };
+        } else {
+          const target = await this.batchTarget(step, index, op, page);
+          assertBatchActive();
+          if (target.refId) syntheticRefs.push(target.refId);
+          if (step.action === "read") {
+            const passwordTabUsed = await this.passwordTabUsed(page.id); assertBatchActive();
+            if (passwordTabUsed) throw error("после парольного заполнения эта вкладка закрыта для чтения MCP; завершите сеанс, чтобы сайт не мог вернуть пароль в ответах", "blocked_action");
+            const resolved = await this.run(page.id, RESOLVE_REF, target);
+            assertBatchActive();
+            if (resolved?.error) throw error(resolved.error, resolved.code || "stale_ref");
+            const selector = resolved.selector || target.selector || "*", elementIndex = resolved.index ?? target.index;
+            const remainingSteps = steps.length - index;
+            const budget = Math.max(1, Math.floor((MCP_BATCH_RESULT_MAX_BYTES - jsonBytes(reports) - remainingSteps * MCP_BATCH_RESULT_RESERVE_BYTES) / (remainingSteps * 4)));
+            const limit = Math.max(1, Math.min(step.limit ?? 1000, 4000, budget));
+            const read = /^(?:input|textarea|select)$/i.test(target.tag || "")
+              ? await this.fieldValue({ ref: step.ref || target.refId, offset: 0, limit }, page)
+              : await this.run(page.id, MCP_BATCH_READ_TEXT, { selector, index: elementIndex, limit });
+            assertBatchActive();
+            if (read?.error) throw error(read.error, read.code || "read_failed");
+            result = { url: this.current(page), ...read };
+          } else if (step.action === "check") {
+            if (!/^(?:input)$/i.test(target.tag || "") || !["checkbox", "radio"].includes((target.type || "").toLowerCase())) throw error("check works only with a native checkbox or radio control", "invalid_argument");
+            if (target.type === "radio" && step.checked === false) throw error("a radio control cannot be unchecked", "invalid_argument");
+            const resolved = await this.run(page.id, RESOLVE_REF, target);
+            assertBatchActive();
+            if (resolved?.error) throw error(resolved.error, resolved.code || "stale_ref");
+            const current = await this.run(page.id, FIELD_VALUE, { selector: resolved.selector || target.selector, index: resolved.index ?? target.index, chunk: false });
+            assertBatchActive();
+            if (current?.secret) throw error("check target is a protected field", "blocked_action");
+            const checked = current?.checked === true;
+            if (checked === step.checked) result = { url: this.current(page), checked, changed: false };
+            else {
+              const actionResult = await this.action("click", { ref: step.ref || `__batch_${op.id}_${index}` },
+                { ...op, batch: true, batch_index: index, batch_step: step, batchAuthorization: authorization, batchActive: assertBatchActive });
+              assertBatchActive();
+              result = { ...actionResult, requested_checked: step.checked, changed: true };
+              requireSuccessfulReadback("check", result, step.checked);
+            }
+          } else {
+            const actionArgs = { ref: step.ref || `__batch_${op.id}_${index}` };
+            if (step.action === "fill" || step.action === "select") actionArgs.value = step.value;
+            result = await this.action(step.action, actionArgs,
+              { ...op, batch: true, batch_index: index, batch_step: step, batchAuthorization: authorization, batchActive: assertBatchActive });
+            assertBatchActive();
+            requireSuccessfulReadback(step.action, result);
+          }
+          const now = await checkScope();
+          result = { ...result, url: this.current(now) };
+        }
+        const authChecked = authorization.checked;
+        const budget = Math.max(256, MCP_BATCH_RESULT_MAX_BYTES - jsonBytes(reports) - (steps.length - index - 1) * MCP_BATCH_RESULT_RESERVE_BYTES - 2048);
+        const bounded = boundedJson(result, budget);
+        reports.push({ index, action: step.action, status: "completed", duration_ms: Date.now() - stepStarted, ...(authChecked ? { authorization_checked: true } : {}), result: bounded.value,
+          ...(bounded.truncated ? { result_truncated: true } : {}) });
+      } catch (e) {
+        if (e?.code === "outcome_unknown") throw e;
+        failureIndex = index;
+        const budget = Math.max(256, MCP_BATCH_RESULT_MAX_BYTES - jsonBytes(reports) - (steps.length - index - 1) * MCP_BATCH_RESULT_RESERVE_BYTES - 2048);
+        const bounded = result === undefined ? null : boundedJson(result, budget);
+        reports.push({ index, action: step.action, status: "failed", duration_ms: Date.now() - stepStarted, error: `${e?.code || "error"}: ${e?.message || e}`.slice(0, 500), code: e?.code || "error",
+          ...(bounded ? { result: bounded.value, ...(bounded.truncated ? { result_truncated: true } : {}) } : {}),
+          ...(authorization.checked ? { authorization_checked: true } : {}) });
+        for (let skipped = index + 1; skipped < steps.length; skipped++) reports.push({ index: skipped, action: steps[skipped].action, status: "skipped" });
+        break;
+      }
+    }
+    for (const ref of syntheticRefs) s.refs.delete(ref);
+    await this.save();
+    return { ok: failureIndex < 0, action: "batch", completed: reports.filter((report) => report.status === "completed").length,
+      failed: failureIndex < 0 ? 0 : 1, skipped: reports.filter((report) => report.status === "skipped").length,
+      ...(failureIndex >= 0 ? { stopped_at: failureIndex } : {}), steps: reports };
+  }
+  async debugCommand(action, args) {
+    const s = this.s, tabId = s?.tabs.get(s.current);
+    if (!s || tabId == null) throw error("session_lost", "session_lost");
+    const tab = await Promise.resolve(this.x.tabs.get(tabId)).catch(() => null);
+    if (!tab || !this.scoped(tab.url || "")) throw error("out_of_scope", "out_of_scope");
+    let interaction = null;
+    if (["debug_click", "debug_type"].includes(action)) {
+      if (Object.keys(args).some((k) => k !== "ref" && !(action === "debug_type" && k === "text")) || typeof args.ref !== "string") throw error("invalid_argument", "invalid_argument");
+      const ref = this.refOf(args, tab);
+      if (action === "debug_type" && (typeof args.text !== "string" || args.text.length > 5000 || ref.secret || /^(?:password|hidden|credit-card|cc-number|cc-csc|one-time-code|otp)$/i.test(`${ref.type || ""}`)
+        || /(?:pass(?:word)?|card|credit|cvv|cvc|csc|otp|one.?time|verification.?code|security.?code)/i.test(`${ref.name || ""} ${ref.label || ""} ${ref.placeholder || ""} ${ref.autocomplete || ""} ${ref.id || ""}`))) throw error("sensitive_field_refused", "blocked_action");
+      interaction = { selector: `${ref.selector || "*"}`, index: Number(ref.index ?? ref.element_index ?? 0) };
+    }
+    const debuggerApi = this.x.debugger;
+    if (!debuggerApi?.attach || !debuggerApi?.sendCommand || !debuggerApi?.detach) throw error("debugger_unavailable", "unsupported_action");
+    const target = { tabId };
+    const send = (method, params = {}) => Promise.resolve(debuggerApi.sendCommand(target, method, params));
+    await Promise.resolve(debuggerApi.attach(target, "1.3"));
+    try {
+      if (action === "debug_eval") {
+        if (Object.keys(args).some((k) => !["expression", "await"].includes(k)) || typeof args.expression !== "string" || !args.expression.trim() || args.expression.length > 5000 || (args.await !== undefined && typeof args.await !== "boolean")) throw error("invalid_argument", "invalid_argument");
+        if (/(?:password|credit.?card|cc-number|cvv|cvc|one.?time|\botp\b|access.?token|api[_ -]?key|private[_ -]?key|secret|document\.cookie|localStorage|sessionStorage)/i.test(args.expression)) throw error("sensitive_expression_refused", "blocked_action");
+        const fields = await send("Runtime.evaluate", { expression: `(() => { const sensitive=/(?:password|passcode|credit.?card|card.?number|cc-number|cc-exp|cc-csc|cvv|cvc|otp|one.?time|verification.?code|security.?code|api[_ -]?key|private[_ -]?key)/i; return [...document.querySelectorAll('input,textarea,select')].filter(e=>sensitive.test([e.type,e.name,e.id,e.autocomplete,e.placeholder,e.getAttribute('aria-label'),...(e.labels||[])].join(' '))).map(e=>e.value||'').filter(Boolean); })()`, returnByValue: true });
+        const sensitiveValues = Array.isArray(fields.result?.value) ? fields.result.value.filter((value) => typeof value === "string") : [];
+        const result = await send("Runtime.evaluate", { expression: args.expression, awaitPromise: args.await === true, returnByValue: true, userGesture: false, silent: true });
+        if (result.exceptionDetails) throw error(`evaluation failed: ${(result.exceptionDetails.text || "exception").slice(0, 300)}`, "debug_eval_failed");
+        const value = debugSafeValue(result.result?.value ?? (result.result?.type === "undefined" ? null : { type: result.result?.type, description: result.result?.description }), 20000, "", 0, sensitiveValues);
+        const encoded = JSON.stringify(value);
+        return encoded.length > 20000 ? { truncated: true, preview: encoded.slice(0, 19000) } : { value };
+      }
+      if (action === "debug_screenshot") {
+        if (Object.keys(args).length) throw error("debug_screenshot accepts no arguments", "invalid_argument");
+        const styleId = `__aiw_debug_redact_${Date.now()}`;
+        await send("Runtime.evaluate", { expression: `(() => { const s=document.createElement('style'); s.id=${JSON.stringify(styleId)}; s.textContent='input[type=password],input[autocomplete*=cc- i],input[autocomplete*=one-time-code i],input[name*=password i],input[id*=password i],input[name*=card i],input[id*=card i],input[name*=otp i],input[id*=otp i]{color:transparent!important;text-shadow:0 0 8px #111!important;-webkit-text-security:disc!important}'; document.documentElement.appendChild(s); return true; })()`, returnByValue: true });
+        try {
+          const shot = await send("Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: false });
+          return { image_base64: `${shot.data || ""}`.slice(0, 1000000), tab_id: s.current, url: redactMcpUrl(tab.url || "") };
+        } finally {
+          await send("Runtime.evaluate", { expression: `document.getElementById(${JSON.stringify(styleId)})?.remove()`, returnByValue: true }).catch(() => {});
+        }
+      }
+      if (action === "debug_click" || action === "debug_type") {
+        const { selector, index } = interaction;
+        const expression = `(() => { const els = document.querySelectorAll(${JSON.stringify(selector)}); const e = els[${index}]; if (!e || !e.isConnected) return null; const r=e.getBoundingClientRect(); if (!r.width || !r.height) return null; return {x:r.left+r.width/2,y:r.top+r.height/2}; })()`;
+        const evaluated = await send("Runtime.evaluate", { expression, returnByValue: true });
+        const point = evaluated.result?.value;
+        if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) throw error("stale_ref", "stale_ref");
+        if (action === "debug_click") {
+          await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none" });
+          await send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 });
+          await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 });
+          return { clicked: true, ref: args.ref };
+        }
+        await send("Runtime.evaluate", { expression: `(() => { const e=document.querySelectorAll(${JSON.stringify(selector)})[${index}]; if (!e || !e.isConnected) return false; e.focus(); return document.activeElement===e; })()`, returnByValue: true });
+        await send("Input.insertText", { text: args.text });
+        return { typed: true, ref: args.ref, characters: args.text.length };
+      }
+      throw error("unsupported_action", "unsupported_action");
+    } finally {
+      await Promise.resolve(debuggerApi.detach(target)).catch(() => {});
+    }
   }
   async newTab() {
     const s = this.s;
@@ -1538,9 +2268,26 @@ class McpSession {
     return id;
   }
   refOf(args, t) {
-    const s = this.s, ref = s.refs.get(String(args.ref || ""));
-    if (!ref || ref.tab !== s.current || ref.version !== s.version || ref.page !== t.url) throw error("stale element ref: the page or session changed; take a new snapshot", "stale_ref");
-    return ref;
+    const s = this.s;
+    if (args.ref && typeof args.ref === "object" && !Array.isArray(args.ref)) {
+      const picked = args.ref, allowed = new Set(["selector", "role", "name", "tag", "type"]);
+      if (!s?.attached || !s.handoverId || Object.keys(picked).some((key) => !allowed.has(key))
+        || typeof picked.selector !== "string" || !picked.selector.trim() || picked.selector.length > 500
+        || typeof picked.tag !== "string" || !/^[a-z][a-z0-9-]{0,39}$/i.test(picked.tag)
+        || typeof picked.role !== "string" || picked.role.length > 60
+        || typeof picked.name !== "string" || !picked.name.trim() || picked.name.length > 200
+        || (picked.type !== undefined && (typeof picked.type !== "string" || picked.type.length > 40)))
+        throw error("element locator must be an owner-picked ref from this handed-over tab", "invalid_argument");
+      if (/(?:password|passcode|secret|token|api[_ -]?key|credit.?card|card.?number|cvc|cvv|otp|one.?time|verification.?code|security.?code|hidden|парол|секрет|токен|карт|код.?подтвержд)/i.test(`${picked.type || ""} ${picked.name}`))
+        throw error("sensitive element refs cannot be used with MCP", "sensitive_field_refused");
+      return { selector: "*", index: 0, handoverSelector: picked.selector, handoverLocator: true, tag: picked.tag.toLowerCase(),
+        type: (picked.type || "").toLowerCase(), role: picked.role.toLowerCase(), name: picked.name, label: picked.name, kind: "action", danger: false,
+        page: t.url, tab: s.current, version: s.version };
+    }
+    const ref = s.refs.get(String(args.ref || ""));
+    const rerenderedKeypress = args.action === "keypress" && ref && ref.version !== s.version;
+    if (!ref || ref.tab !== s.current || (ref.version !== s.version && !rerenderedKeypress) || ref.page !== t.url) throw error("stale element ref: the page or session changed; take a new snapshot", "stale_ref");
+    return this.forceUniqueRefResolution ? { ...ref, require_unique: true } : ref;
   }
   async passwordContext() {
     if (!this.s || !this.vault) throw error("локальное хранилище паролей недоступно в этой версии расширения", "vault_unavailable");
@@ -1638,7 +2385,7 @@ class McpSession {
     const pending = (state) => note({ stage: "waiting_confirmation", origin, saved: false, filled: false, confirm_shown: state.confirm_shown === true, expires_at: state.expires_at });
     const shown = (state) => note({ stage: "waiting_confirmation", origin, saved: false, filled: false, confirm_shown: true, expires_at: state.expires_at });
     const answer = !ask ? { confirmed: true, account: display.account, label: display.label, confirm_shown: false } : await this.confirmPassword({ action, top_origin: origin, frame_origin: target.info.origin, account: display.account, label: display.label,
-      password_mode: mode || "", timeout_ms: 30000, onPending: pending, onShown: shown });
+      password_mode: mode || "", timeout_ms: 60000, onPending: pending, onShown: shown });
     if (!answer?.confirmed) {
       const cancelled = answer?.code === "owner_cancelled" || answer?.cancelled === true;
       const receipt = await note({ stage: cancelled ? "cancelled" : "refused", reason: answer?.code || "owner_cancelled", origin, saved: false, filled: false,
@@ -1716,7 +2463,7 @@ class McpSession {
     if (!Number.isInteger(Number(op.id)) || !/^[A-Za-z0-9]{40}$/.test(`${args.file_id || ""}`)
       || Object.keys(args).some((key) => !["ref", "file_id"].includes(key))) throw error("bad_type", "bad_type");
     const ref = this.refOf(args, tab);
-    if (ref.tag !== "input" || ref.type !== "file") throw error("not_file_input", "not_file_input");
+    if (!isUploadTargetRef(ref)) throw error("not_file_input", "not_file_input");
     let offset = 0, file = null; const parts = [], maxBytes = 100 * 1024 * 1024;
     const uploadEpoch = this.navigationEpoch.get(tab.id) || 0;
     const signal = op.uploadAbort?.signal;
@@ -1757,6 +2504,10 @@ class McpSession {
     };
     await this.assertWriteAllowed(tab);
     const initialPage = await validatePage();
+    const initialRef = await this.run(tab.id, RESOLVE_REF, ref);
+    const probe = await this.run(tab.id, MCP_FILE_UPLOAD, { mode: "probe", selector: initialRef.selector || ref.selector,
+      index: initialRef.index ?? ref.index, expectedUrl: initialPage.url, expectedOrigin: initialPage.origin });
+    if (!probe?.method) throw error("not_file_input", "not_file_input");
     try {
       for (;;) {
         assertActive();
@@ -1790,7 +2541,7 @@ class McpSession {
     assertActive();
     op.insertStarted = true;
     let out;
-    try { out = await this.run(tab.id, MCP_FILE_UPLOAD, { selector: ready.selector || ref.selector, index: ready.index ?? ref.index,
+    try { out = await this.run(tab.id, MCP_FILE_UPLOAD, { mode: "insert", selector: ready.selector || ref.selector, index: ready.index ?? ref.index,
       name: file.name, mime: file.mime, size: file.size, sha256: file.sha256, data_base64: btoa(binary), expectedUrl: page.url, expectedOrigin: page.origin }); }
     catch (e) { throw error("outcome_unknown", "outcome_unknown"); }
     assertActive();
@@ -1798,7 +2549,8 @@ class McpSession {
     if (page.url !== initialPage.url || page.origin !== initialPage.origin) throw error("file upload stopped because the page or origin changed during transfer", "navigation_changed");
     if (out?.error) { const e = error(out.error, out.stage || out.code || out.error); e.readback = out.readback; throw e; }
     s.version++; s.refs.clear(); s.wrote = true; await this.save();
-    return { url: page.url, action: "upload", file_id: file.file_id, readback: out.readback, hash_verified: out.hash_verified === true, form_submitted: false };
+    return { url: page.url, action: "upload", file_id: file.file_id, readback: out.readback, hash_verified: out.hash_verified === true,
+      ...(out.delivery ? { delivery: out.delivery } : {}), form_submitted: false };
   }
   async attachmentRead(args, op, tab) {
     const s = this.s;
@@ -1806,13 +2558,14 @@ class McpSession {
     if (Object.keys(args).some((k) => !["ref", "url", "max_pages", "ocr"].includes(k))) throw error("attachment_read accepts only ref, url, max_pages and ocr", "invalid_argument");
     if (!!args.ref === !!args.url) throw error("provide exactly one snapshot ref or URL", "invalid_argument");
     if (args.ocr !== undefined && !["auto", "off"].includes(args.ocr)) throw error("ocr must be auto or off", "invalid_argument");
+    const attachmentScope = (candidate) => this.attachmentScoped(candidate, tab.url);
     let url = "";
     if (args.ref) {
       const ref = s.refs.get(`${args.ref}`);
       if (!ref || ref.tab !== s.current || ref.version !== s.version || ref.page !== tab.url) throw error("stale attachment ref: take a fresh snapshot", "stale_ref");
       if (!ref.attachmentRef || !ref.url) throw error("this ref is not a downloadable attachment; take a fresh snapshot", "invalid_argument");
-      url = this.scoped(ref.rawUrl || ref.url) || "";
-    } else url = this.scoped(`${args.url || ""}`) || "";
+      url = attachmentScope(ref.rawUrl || ref.url) || "";
+    } else url = attachmentScope(`${args.url || ""}`) || "";
     if (!url) throw error("attachment URL is outside the selected browser hosts", "out_of_scope");
     const origin = new URL(url).origin;
     const tabOrigin = /^https?:$/.test(new URL(tab.url).protocol) ? new URL(tab.url).origin : "";
@@ -1822,7 +2575,7 @@ class McpSession {
     if (origin === tabOrigin) {
       try {
         meta = await this.run(tab.id, MCP_ATTACHMENT_FETCH, { stage: "start", url, maxBytes: MCP_ATTACHMENT_MAX_BYTES }, this.deadlines.attachment - 10000);
-        if (meta?.needs_background) { url = this.scoped(meta.redirect_to || url) || ""; meta = null; }
+        if (meta?.needs_background) { url = attachmentScope(meta.redirect_to || url) || ""; meta = null; }
       } catch (e) { if (!/out_of_scope|Cannot access|Missing host permission|permission to access/i.test(`${e?.code || ""} ${e?.message || e}`)) throw e; }
     }
     if (meta?.size) {
@@ -1846,7 +2599,7 @@ class McpSession {
       } finally { await this.run(tab.id, MCP_ATTACHMENT_FETCH, { stage: "clear" }).catch(() => {}); }
     }
     if (!this.fetchImpl) throw error("the browser cannot fetch this attachment", "attachment_download_failed");
-    const fetched = await fetchAttachmentBytes(this.fetchImpl, url, { scope: (u) => this.scoped(u), ensurePermission: (o) => this.ensureAttachmentPermission(o) });
+    const fetched = await fetchAttachmentBytes(this.fetchImpl, url, { scope: attachmentScope, ensurePermission: (o) => this.ensureAttachmentPermission(o) });
     bytes = fetched.bytes;
     return this.attachmentUpload(op, fetched.name, bytes, args);
   }
@@ -1855,20 +2608,106 @@ class McpSession {
     if (Object.keys(args).some((k) => !["ref", "offset", "limit"].includes(k))) throw error("field_value accepts only ref, offset and limit", "invalid_argument");
     if (!args.ref) throw error("field_value needs a fresh text-field ref from snapshot", "invalid_argument");
     const ref = this.refOf(args, tab);
-    const resolved = await this.run(tab.id, RESOLVE_REF, ref);
+    if (ref.secret || ref.transferSecret || /(?:app[\s_-]*secret|client[\s_-]*secret|api[\s_-]*key|access[\s_-]*token|secret[\s_-]*(?:key|token)?)/i.test(`${ref.name || ""} ${ref.id || ""} ${ref.label || ""}`))
+      throw error("field_value is not available for secret fields", "secret_field_refused");
+    const resolved = await this.runRef(tab.id, ref, RESOLVE_REF, ref);
     if (resolved?.error) throw error(resolved.error, resolved.code || "stale_ref");
     const offset = Math.floor(clamp(args.offset ?? 0, 0, Number.MAX_SAFE_INTEGER));
     const limit = Math.floor(clamp(args.limit ?? 4000, 1, 20000));
-    await this.run(tab.id, WAIT_COMBO_OPTIONS, { timeout_ms: 1200 });
-    const ready = await this.run(tab.id, RESOLVE_REF, ref);
+    await this.runRef(tab.id, ref, WAIT_COMBO_OPTIONS, { timeout_ms: 1200 });
+    const ready = await this.runRef(tab.id, ref, RESOLVE_REF, ref);
     if (ready?.error) throw error(ready.error, ready.code || "stale_ref");
-    const result = await this.run(tab.id, FIELD_VALUE, { selector: ready.selector || ref.selector, index: ready.index ?? ref.index, chunk: true, offset, limit });
+    const result = await this.runRef(tab.id, ref, FIELD_VALUE, { selector: ready.selector || ref.selector, index: ready.index ?? ref.index, chunk: true, offset, limit });
     if (result?.error) throw error(result.error, result.code || "invalid");
     return { url: this.current(tab), action: "field_value", ...result };
+  }
+  async secretTransfer(args, op, tab) {
+    if (this.s.policy !== "web_interactive" || Object.keys(args).some((k) => !["source_ref", "target"].includes(k))) throw error("invalid secret transfer request", "invalid_argument");
+    const sourceRef = `${args.source_ref || ""}`, target = args.target || {};
+    const metaTarget = ["instagram_app", "facebook_app", "threads_app"].includes(target.connection_type) && target.field_key === "app_secret";
+    const stripeTarget = target.connection_type === "stripe" && target.field_key === "api_key";
+    if (!sourceRef || Object.keys(target).some((k) => !["connection_type", "field_key"].includes(k)) || (!metaTarget && !stripeTarget)) throw error("secret transfer target is not allowed", "target_not_allowed");
+    const ref = this.refOf({ ref: sourceRef }, tab);
+    if (!ref.transferSecret || !/^(?:input|textarea)$/i.test(ref.tag || "") || ["password", "hidden"].includes((ref.type || "").toLowerCase())) throw error("Reveal the secret on the site first, then take a fresh snapshot", "secret_field_hidden");
+    const located = await this.run(tab.id, RESOLVE_REF, ref);
+    if (located?.error) throw error("secret field changed; take a fresh snapshot", "stale_ref");
+    const field = await this.run(tab.id, READ_TRANSFER_SECRET, { selector: located.selector || ref.selector, index: located.index ?? ref.index, expectedName: ref.name });
+    const secret = typeof field?.value === "string" ? field.value.trim() : "";
+    if (secret.length < 8 || secret.length > 500 || (stripeTarget && !/^rk_(?:live|test)_[A-Za-z0-9_]{16,400}$/.test(secret))) throw error("the revealed field has no usable secret", "secret_value_unavailable");
+    if (!this.confirmPassword) throw error("local confirmation is unavailable", "confirmation_unavailable");
+    const targetName = stripeTarget ? "Stripe" : target.connection_type === "instagram_app" ? "Instagram" : target.connection_type === "threads_app" ? "Threads" : "Facebook";
+    const approved = await this.confirmPassword({ action: SECRET_TRANSFER_ACTION, top_origin: new URL(this.current(tab)).origin,
+      label: `${stripeTarget ? "Stripe restricted key" : "Meta App Secret"} → AI Worker → ${stripeTarget ? "Секреты компании" : "Интеграции"} → ${targetName}`, timeout_ms: 120000 });
+    if (!approved?.confirmed) return { saved: false };
+    try {
+      const receipt = await this.callCore("mcp_event", { session_id: this.s.id, event: "secret_transfer", operation_id: Number(op?.id),
+        source_ref: sourceRef, target, value: secret }, { timeoutMs: 30000 });
+      return { saved: receipt?.saved === true };
+    } catch { return { saved: false }; }
+  }
+  async ownerTurn(args, op) {
+    const s = this.s, tab = await this.page();
+    const text = `${args.text || ""}`.trim(), timeoutS = Number(args.timeout_s ?? 180);
+    if (!text || text.length > 1000 || !Number.isInteger(timeoutS) || timeoutS < 1 || timeoutS > 240
+      || (args.page_only_secret !== undefined && typeof args.page_only_secret !== "boolean")
+      || Object.keys(args).some((key) => !["text", "ref", "timeout_s", "page_only_secret"].includes(key))) throw error("owner_turn requires text (1-1000 chars), optional ref, timeout_s and page_only_secret", "invalid_argument");
+    let ref = null;
+    if (args.ref !== undefined) {
+      if (typeof args.ref !== "string" || !args.ref) throw error("ref must be a fresh snapshot ref", "invalid_argument");
+      const saved = this.refOf(args, tab), resolved = await this.run(tab.id, RESOLVE_REF, saved);
+      if (resolved?.error) throw error(resolved.error, resolved.code || "stale_ref");
+      ref = { selector: resolved.selector || saved.selector, index: resolved.index ?? saved.index };
+    }
+    const operationId = Number(op?.id), nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const pageOnlySecret = args.page_only_secret === true;
+    const pending = { operation_id: operationId, session_id: s.id, nonce, text, tab_id: tab.id, ref, page_only_secret: pageOnlySecret, created_at: Date.now() };
+    const stored = (await this.x.storage.local.get(OWNER_TURNS_KEY))[OWNER_TURNS_KEY] || {};
+    stored[String(operationId)] = pending; await this.x.storage.local.set({ [OWNER_TURNS_KEY]: stored });
+    let waitPromise;
+    try {
+      waitPromise = new Promise((resolve) => {
+        const timer = setTimeout(() => { this.ownerTurns.delete(operationId); resolve({ status: "timeout", result: "timeout" }); }, timeoutS * 1000);
+        timer?.unref?.(); this.ownerTurns.set(operationId, { nonce, resolve, timer, tabId: tab.id, pageOnlySecret });
+      });
+      if (ref) await this.run(tab.id, MCP_OWNER_HIGHLIGHT, { selector: ref.selector, index: ref.index });
+      let panel = false;
+      try { panel = await openPanelForTab(this.x, tab.id, "chat.html"); } catch { panel = false; }
+      if (panel) await this.x.runtime.sendMessage({ event: "mcp_owner_turn", ...pending }).catch(() => {});
+      else await this.run(tab.id, MCP_OWNER_TURN, { selector: ref?.selector, index: ref?.index,
+        text: pageOnlySecret ? `${text}\nВведите значение прямо на странице. Не отправляйте его в чат.` : text, operationId, nonce });
+      await Promise.resolve(this.x.action?.setBadgeText?.({ text: "!", tabId: tab.id })).catch(() => {});
+      await Promise.resolve(this.x.action?.setBadgeBackgroundColor?.({ color: "#d97706", tabId: tab.id })).catch(() => {});
+      await Promise.resolve(this.x.notifications?.create?.(`mcp-owner-turn-${operationId}`, { type: "basic", iconUrl: this.x.runtime.getURL("icons/icon-128.png"), title: "Нужно ваше действие", message: text.slice(0, 200), priority: 2 })).catch(() => {});
+      this.changed();
+      return await waitPromise;
+    } finally {
+      const active = this.ownerTurns.get(operationId);
+      if (active) { clearTimeout(active.timer); this.ownerTurns.delete(operationId); }
+      const latest = (await this.x.storage.local.get(OWNER_TURNS_KEY))[OWNER_TURNS_KEY] || {}; delete latest[String(operationId)];
+      await this.x.storage.local.set({ [OWNER_TURNS_KEY]: latest }).catch(() => {});
+      await this.run(tab.id, MCP_OWNER_CLEAR, ref ? { selector: ref.selector, index: ref.index } : {}).catch(() => {});
+      await Promise.resolve(this.x.notifications?.clear?.(`mcp-owner-turn-${operationId}`)).catch(() => {});
+      this.changed();
+    }
+  }
+  answerOwnerTurn(operationId, nonce, result, tabId = null, ownerTurn = null) {
+    const pending = this.ownerTurns.get(Number(operationId));
+    if (!pending || pending.nonce !== nonce || !["done", "skip"].includes(result) || (tabId != null && Number(pending.tabId) !== Number(tabId))) return false;
+    if (pending.pageOnlySecret && ownerTurn) ownerTurn = { state: "done", text: "", at: ownerTurn.at, tab_id: pending.tabId };
+    clearTimeout(pending.timer); this.ownerTurns.delete(Number(operationId)); pending.resolve({ status: "done", result,
+      ...(ownerTurn ? { owner_turn: { ...ownerTurn, state: ownerTurn.text ? "message" : "done", tab_id: pending.tabId } } : {}) }); return true;
   }
   async action(action, args, op = {}) {
     const operationId = op?.id ?? null;
     const s = this.s, x = this.x;
+    if (action === "owner_turn") {
+      if (s?.purpose !== "browser") throw error("owner_turn needs a browser session with a page", "permission_denied");
+      return this.ownerTurn(args, op);
+    }
+    if (RECORDER_ACTIONS.includes(action)) {
+      if (action !== "recording_status" && s?.policy !== "web_interactive") throw error("recorder controls need a web_interactive browser session", "blocked_action");
+      return runRecorderBridge(x, action, args);
+    }
     if (HOUSEKEEPING_ACTIONS.has(action)) {
       if (s?.purpose !== "housekeeping") throw error("own window actions need a purpose=housekeeping session", "permission_denied");
       if (action === "own_windows") { if (Object.keys(args).length) throw error("own_windows accepts no arguments", "invalid_argument"); return this.ownWindows(); }
@@ -1899,7 +2738,7 @@ class McpSession {
     if (activeTab != null && await this.passwordTabUsed(activeTab)) throw error("после парольного заполнения эта вкладка закрыта для чтения MCP; завершите сеанс, чтобы сайт не мог вернуть пароль в ответах", "blocked_action");
     if (PASSWORD_ACTIONS.has(action)) return this.passwordAction(action, args, operationId);
     if (s.attached && ["new_tab", "close_tab"].includes(action)) throw error("the session works only in the tab the owner handed over: no new tabs, and the tab is never closed by a command (browser_release detaches)", "blocked_action");
-    if (action === "new_tab") { if (s.tabs.size >= MAX_TABS) throw error("tab_limit"); return { tab_id: await this.newTab(), url: "about:blank" }; }
+    if (action === "new_tab") { if (s.tabs.size >= MAX_TABS) throw error("tab_limit"); const url = args.url ? this.scoped(`${args.url}`) : "about:blank"; if (args.url && !url) throw error("URL outside the selected site scope", "blocked_url"); const tab_id = await this.newTab(); if (url !== "about:blank") await this.navigated(s.tabs.get(tab_id), () => x.tabs.update(s.tabs.get(tab_id), { url })); return { tab_id, url: url === "about:blank" ? url : this.current(await this.page()) }; }
     if (action === "select_tab") {
       const n = Number(args.tab_id); if (!s.tabs.has(n)) throw error("tab_not_found", "stale_tab");
       s.current = n; s.version++; s.refs.clear();
@@ -1913,17 +2752,71 @@ class McpSession {
       s.current = s.tabs.keys().next().value; s.version++; s.refs.clear();
       return { closed: n, selected: s.current };
     }
-    const t = await this.page();
+    let t = await this.page();
+    if (!s.attached) {
+      await Promise.resolve(x.tabs.update(t.id, { active: true, autoDiscardable: false })).catch(() => {});
+      if (await showAiWindowOnTop(x)) await Promise.resolve(x.windows?.update?.(t.windowId, { focused: true })).catch(() => {});
+      t = await this.page();
+    }
     if (t.discarded) throw error(`${await this.unresponsive(t.id, 0)}`.replace(/did not answer within 0 s/, "is unloaded"), "page_unresponsive");
+    let scopedNavigateUrl = null;
+    if (action === "navigate") {
+      scopedNavigateUrl = this.scoped(`${args.url || ""}`);
+      if (!scopedNavigateUrl) throw error(blockedLinkedInUrlHint(args.url) || "URL outside the selected site scope", "out_of_scope");
+      if (!/^about:blank(?:[?#]|$)/i.test(`${t.url || ""}`)) await this.assertWriteAllowed(t);
+    } else if (action === "viewport") await this.assertWriteAllowed(t);
+    if (action === "viewport") {
+      if (s.attached) throw error("viewport changes are unavailable in a tab handed over by the owner", "permission_denied");
+      const width = Number(args.width);
+      if (![390, 1440].includes(width)) throw error("viewport width must be 390 or 1440", "invalid_argument");
+      if (!x.windows?.update) throw error("session window cannot be resized", "unsupported_action");
+      let viewportWidth = 0;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const page = await this.page();
+        const before = await this.run(page.id, SNAPSHOT_RAW).catch(() => null);
+        viewportWidth = Number(before?.viewport?.width || 0);
+        if (viewportWidth === width) break;
+        const window = await Promise.resolve(x.windows?.get?.(t.windowId)).catch(() => null);
+        if (!window) throw error("session window cannot be read", "unsupported_action");
+        const outerWidth = Math.max(320, Number(window.width || width) + width - viewportWidth);
+        await Promise.resolve(x.windows.update(t.windowId, { width: outerWidth, height: 1000, state: "normal" }));
+        await sleep(350);
+      }
+      const page = await this.page();
+      const after = await this.run(page.id, SNAPSHOT_RAW).catch(() => null);
+      viewportWidth = Number(after?.viewport?.width || viewportWidth);
+      if (viewportWidth !== width) throw error(`could not resize panel viewport to ${width}px (got ${viewportWidth}px)`, "viewport_unavailable");
+      return { requested_width: width, viewport_width: viewportWidth };
+    }
     if (action === "attachment_read") return this.attachmentRead(args, op, t);
-    if (action === "upload") return this.uploadFile(args, op, t);
+    if (action === "upload") {
+      const fileRef = this.refOf({ ...args, action }, t);
+      const kraOwnerApproved = s.kraName && this.onKraName(t) ? await this.confirmKraNameAction(action, args, fileRef, t, op) : false;
+      if (s.confirmPlatformSupportActions && !kraOwnerApproved) {
+        if (!this.confirmPassword) throw error("client confirmation is unavailable; no support upload was performed", "confirmation_unavailable");
+        const target = `${fileRef.name || fileRef.role || fileRef.tag || "file input"}`.slice(0, 120);
+        const approved = await this.confirmPassword({ action: "platform_support_action", top_origin: new URL(this.current(t)).origin,
+          label: target, requester: "support_admin", operation: "upload", target, timeout_ms: 120000 });
+        if (!approved?.confirmed) throw error("the client declined or did not confirm the support upload", "owner_cancelled");
+        const batchFields = Number.isInteger(op?.batch_index) ? { batch_index: op.batch_index, batch_step: op.batch_step } : {};
+        const receipt = await this.callCore("mcp_event", { session_id: s.id, event: "action_approved", operation_id: Number(operationId), action, args, ...batchFields }, { timeoutMs: 15000 });
+        if (receipt?.approved !== true) throw error("the core could not verify the client's approval for this exact upload", "client_confirmation_invalid");
+        if (op?.batchAuthorization) op.batchAuthorization.checked = true;
+      }
+      const uploaded = await this.uploadFile(args, op, t);
+      // uploadFile holds the page to the ref's own address until the file is in: that is where it acted
+      return s.kraName && !this.onKraName(t) ? { ...uploaded, acted_url: redactMcpUrl(t.url) } : uploaded;
+    }
     if (action === "field_value") return this.fieldValue(args, t);
+    if (action === SECRET_TRANSFER_ACTION) return this.secretTransfer(args, op, t);
     const viewerPdf = pdfViewerSource(t.url || "");
     if (action === "read" && viewerPdf) return { url: viewerPdf, title: t.title || "", kind: args.kind === "html" ? "html" : "text", content: "", offset: 0, next_offset: null,
       hint: `Chrome is showing its internal PDF viewer. Use browser_command attachment_read {url:"${viewerPdf}"} to download and extract its pages.` };
     if (action === "screenshot" && viewerPdf) throw error(`Chrome refused a screenshot of its internal PDF viewer. Use attachment_read {url:"${viewerPdf}"} to read the document; no broader permission is needed.`, "attachment_read_available");
     if (WRITE.has(action)) {
-      const ref = this.refOf(args, t);
+      const ref = this.refOf({ ...args, action }, t);
+      if (ref.transferSecret && action !== SECRET_TRANSFER_ACTION) throw error("this secret field ref is reserved for locally confirmed secret_transfer", "blocked_action");
+      if (action === "click" && (ref.blockedUrl || (ref.rawUrl && !this.scoped(ref.rawUrl)))) throw error("blocked_url: this link is outside the selected site scope or uses an unsupported URL scheme", "blocked_url");
       if (action === "click") {
         // owner 24.10.2026: nothing is refused by a control's name — a read-only session clicks whatever it needs to get data;
         // the instructions keep it from clicks that change the account, and typing stays web_interactive only
@@ -1931,11 +2824,23 @@ class McpSession {
       // AW-55: an action is never injected into a page that cannot run it now — on a frozen page it would run whenever the
       // page wakes up (an «unknown» that may happen later); this way it is a known failure and nothing was done
       await this.assertWriteAllowed(t);
-      const r = { ...ref, action, policy: s.policy };
+      const refusePanel = s.kraName === true && !this.onKraName(t);
+      const r = { ...ref, action, policy: s.policy, ...(refusePanel ? { refuse_panel: true } : {}), ...(op.batch ? { batch: true } : {}) };
+      if (action === "click" && args.approved_snapshot_hash !== undefined) {
+        if (typeof args.approved_snapshot_hash !== "string" || !/^[a-f0-9]{64}$/i.test(args.approved_snapshot_hash)
+          || !args.approved_snapshot_state || typeof args.approved_snapshot_state !== "object" || Array.isArray(args.approved_snapshot_state))
+          throw error("approved form state is invalid; ask the owner to approve again", "approval_state_invalid");
+        r.approved_snapshot_hash = args.approved_snapshot_hash;
+        r.approved_snapshot_state = args.approved_snapshot_state;
+      }
       if (action === "fill") {
         if (!(["input", "textarea"].includes(ref.tag) || ref.role === "textbox") || /^(?:password|hidden|file)$/.test(ref.type) || ref.secret) throw error("field is not editable", "blocked_action");
         if (typeof args.value !== "string" || args.value.length > 5000) throw error("invalid value", "invalid");
         r.value = args.value;
+        if (args.submit_key !== undefined) {
+          if (!(typeof args.submit_key === "string" && ["Enter", "Tab", ","].includes(args.submit_key))) throw error('submit_key must be "Enter", "Tab" or ","', "invalid");
+          r.submit_key = args.submit_key;
+        }
       } else if (action === "select") {
         if (ref.tag !== "select") throw error("select works only with a native <select>; for a combobox, use snapshot.controls[].combobox.options and click an option ref", "not_native_select");
         if (typeof args.value !== "string" || args.value.length > 200) throw error("invalid native select value", "invalid");
@@ -1944,42 +2849,81 @@ class McpSession {
         if (typeof args.key !== "string" || !/^(?:Enter|Tab|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|[A-Za-z0-9])$/.test(args.key)) throw error("invalid key", "invalid");
         r.key = args.key;
       }
+      const kraOwnerApproved = s.kraName && !refusePanel && ["click", "fill", "select", "keypress"].includes(action)
+        ? await this.confirmKraNameAction(action, args, ref, t, op) : false;
+      op?.batchActive?.();
+      if (s.confirmPlatformSupportActions && !kraOwnerApproved && ["click", "fill", "select", "keypress"].includes(action)) {
+        if (!this.confirmPassword) throw error("client confirmation is unavailable; no support action was performed", "confirmation_unavailable");
+        const target = `${ref.name || ref.role || ref.tag || "page control"}`.slice(0, 120);
+        const value = action === "fill" || action === "select" ? `${args.value ?? ""}`.slice(0, 240)
+          : action === "keypress" ? `${args.key || ""}` : "";
+        const approved = await this.confirmPassword({ action: "platform_support_action", top_origin: new URL(this.current(t)).origin,
+          label: target,
+          requester: "support_admin", operation: action, target, ...(action === "fill" || action === "select" ? { value } : {}),
+          ...(action === "keypress" ? { key: value } : {}), timeout_ms: 120000 });
+        if (!approved?.confirmed) throw error("the client declined or did not confirm the support action", "owner_cancelled");
+        op?.batchActive?.();
+        const batchFields = Number.isInteger(op?.batch_index) ? { batch_index: op.batch_index, batch_step: op.batch_step } : {};
+        const receipt = await this.callCore("mcp_event", { session_id: s.id, event: "action_approved", operation_id: Number(operationId), action, args, ...batchFields }, { timeoutMs: 15000 });
+        if (receipt?.approved !== true) throw error("the core could not verify the client's approval for this exact action", "client_confirmation_invalid");
+        if (op?.batchAuthorization) op.batchAuthorization.checked = true;
+      }
+      if (op?.batchAuthorization && s.kraName && ["click", "fill", "select"].includes(action)) op.batchAuthorization.checked = true;
       let out;
       try {
+        op?.batchActive?.();
+        if (action === "click" && args.approved_snapshot_hash && (ref.datalistOption || ref.comboboxOption))
+          throw error("approved submit target is not a form button; ask the owner to approve a fresh snapshot", "approval_state_changed");
         if (action === "click" && ref.datalistOption) {
           const input = ref.datalistOption.input;
-          const resolved = await this.run(t.id, RESOLVE_REF, input);
+          const resolved = await this.runRef(t.id, input, RESOLVE_REF, input);
           if (resolved?.error) throw error(resolved.error, resolved.code || "stale_ref");
-          out = await this.run(t.id, COMBO_OPTION_CLICK, { selector: resolved.selector || input.selector, index: resolved.index ?? input.index,
-            list_id: ref.datalistOption.list_id, value: ref.datalistOption.value });
+          out = await this.runRef(t.id, input, COMBO_OPTION_CLICK, { selector: resolved.selector || input.selector, index: resolved.index ?? input.index,
+            list_id: ref.datalistOption.list_id, value: ref.datalistOption.value, refuse_panel: r.refuse_panel });
         } else if (action === "click" && ref.comboboxOption) {
-          const resolved = await this.run(t.id, RESOLVE_REF, ref);
+          const resolved = await this.runRef(t.id, ref, RESOLVE_REF, ref);
           if (resolved?.error) throw error(resolved.error, resolved.code || "stale_ref");
           const expected = ref.comboboxOption.option || {};
-          out = await this.run(t.id, COMBO_OPTION_CLICK, { selector: resolved.selector || ref.selector, index: resolved.index ?? ref.index,
-            value: expected.value || "", id: expected.id || "", label: expected.label || ref.name || "", option: true });
-        } else out = await this.run(t.id, MCP_ELEMENT, r);
+          out = await this.runRef(t.id, ref, COMBO_OPTION_CLICK, { selector: resolved.selector || ref.selector, index: resolved.index ?? ref.index,
+            value: expected.value || "", id: expected.id || "", label: expected.label || ref.name || "", option: true, refuse_panel: r.refuse_panel });
+        } else out = await this.runRef(t.id, ref, MCP_ELEMENT, r);
       }
       catch (e) { if (/Frame with ID \d+ was removed|frame was removed|document was unloaded|Execution context was destroyed/i.test(`${e?.message}`)) out = { ok: true }; else throw Object.assign(e, { code: e.code || "outcome_unknown" }); }
       if (out?.error) throw error(out.error, out.code || "invalid");
-      s.version++; s.refs.clear(); s.wrote = true;
-      await sleep(300);
+      s.version++;
+      if (action === "click") await sleep(350); // settle window for navigation to register before the next batch step; not human pacing
+      const currentUrl = (await Promise.resolve(this.x.tabs.get(t.id)).catch(() => null))?.url || t.url;
+      if (currentUrl !== t.url && !out?.url_changed) { out = { ...out, url_changed: true, effect: "url_changed" }; }
+      if (currentUrl === t.url && !out?.url_changed) {
+        // Same-page actions can re-render the DOM; retain this snapshot's refs and let its shared fingerprint resolve them.
+        for (const [refId, saved] of s.refs) if (saved.tab === s.current && saved.page === t.url) s.refs.set(refId, { ...saved, version: s.version });
+      } else s.refs.clear();
+      if (!(action === "click" && out?.effect === "none")) s.wrote = true;
+      if (!op.batch) await sleep(300);
       // readback (AW-47): did the value land — the site's script may reformat or reject it
       let check = {};
+      if (action === "click" && out && typeof out === "object") {
+        check = Object.fromEntries(["url_changed", "dom_changed", "mutation_count", "focus_changed", "dialog_opened", "effect"]
+          .filter((key) => Object.prototype.hasOwnProperty.call(out, key)).map((key) => [key, out[key]]));
+      }
       if (action === "fill" || action === "select" || ref.type === "checkbox" || ref.type === "radio" || ref.datalistOption) {
         const readRef = ref.datalistOption?.input || ref;
-        await this.run(t.id, WAIT_COMBO_OPTIONS, { timeout_ms: 1200 }).catch(() => null);
-        const ready = await this.run(t.id, RESOLVE_REF, readRef).catch(() => ({ error: "field is gone" }));
-        const now = ready?.error ? { gone: true } : await this.run(t.id, FIELD_VALUE, { selector: ready.selector || readRef.selector, index: ready.index ?? readRef.index }).catch((e) => e?.code === "page_unresponsive" ? { unresponsive: e.message } : { gone: true });
+        await this.runRef(t.id, readRef, WAIT_COMBO_OPTIONS, { timeout_ms: 1200 }).catch(() => null);
+        const ready = await this.runRef(t.id, readRef, RESOLVE_REF, readRef).catch(() => ({ error: "field is gone" }));
+        const now = ready?.error ? { gone: true } : await this.runRef(t.id, readRef, FIELD_VALUE, { selector: ready.selector || readRef.selector, index: ready.index ?? readRef.index }).catch((e) => e?.code === "page_unresponsive" ? { unresponsive: e.message } : { gone: true });
         check = now.unresponsive
           ? (action === "select" && out?.value_set_now ? { value_set: true, value_now: out.value, note: "the option was set (confirmed in the page before the site's change handler ran); the page has been busy since — probably the site's own change handler: check with snapshot before the next action" } : { value_set: null, note: `readback: ${now.unresponsive}` })
           : verdictOf(now, action === "fill" ? r.value : action === "select" || ref.datalistOption ? out?.value : undefined);
+        if (action === "fill" && r.submit_key !== undefined) {
+          check.chip_created = out?.chip_created === true;
+          if (check.chip_created) check.value_set = true;
+        }
         if ((action === "select" || ref.datalistOption) && out?.label) check.label = out.label;
       }
       if (action === "click" && ref.comboboxOption) {
         const input = ref.comboboxOption.input;
-        const resolvedInput = await this.run(t.id, RESOLVE_REF, input).catch(() => ({ error: "combobox field is gone", code: "stale_ref" }));
-        const now = resolvedInput?.error ? { gone: true } : await this.run(t.id, FIELD_VALUE, { selector: resolvedInput.selector || input.selector, index: resolvedInput.index ?? input.index }).catch(() => ({ gone: true }));
+        const resolvedInput = await this.runRef(t.id, input, RESOLVE_REF, input).catch(() => ({ error: "combobox field is gone", code: "stale_ref" }));
+        const now = resolvedInput?.error ? { gone: true } : await this.runRef(t.id, input, FIELD_VALUE, { selector: resolvedInput.selector || input.selector, index: resolvedInput.index ?? input.index }).catch(() => ({ gone: true }));
         const selected = now?.selected_option || null, expected = ref.comboboxOption.option || {};
         const hasValue = expected.value !== undefined && expected.value !== null && `${expected.value}` !== "";
         const matches = !!selected && (hasValue ? `${selected.value ?? ""}` === `${expected.value}`
@@ -1997,14 +2941,14 @@ class McpSession {
       const after = await this.page();
       if (after.status === "loading") await this.navigated(after.id, async () => {}).catch(() => {});
       const now = await this.page();
-      return { tab_id: s.current, url: this.current(now), title: now.title || "", action, ...(ref.kind ? { kind: ref.kind } : {}),
+      return { tab_id: s.current, url: this.current(now), ...(refusePanel ? { acted_url: redactMcpUrl(t.url) } : {}), title: now.title || "", action, ...(ref.kind ? { kind: ref.kind } : {}),
         ...(action === "click" && ref.kind === "combobox_toggle" ? { opened_by: out?.opened_by ?? null, expanded: out?.expanded === true } : {}),
         ...(ref.danger ? { danger: true, danger_name: ref.name, danger_action: action } : {}), ...(action === "click" && ref.kind === "navigation_open" ? { may_mark_read: true } : {}), ...check };
     }
     if (action === "navigate" || action === "search" || action === "follow") {
       let url, filterRequest = null, rejectedUrl = action === "navigate" ? args.url : null;
       if (action === "search") {
-        if (s.policy === "linkedin_read_only") { filterRequest = searchUrlReport(args.kind, args.query, args.location || "", args); url = filterRequest?.url || null; }
+        if (s.hosts.some((host) => host === "linkedin.com" || host.endsWith(".linkedin.com"))) { filterRequest = searchUrlReport(args.kind, args.query, args.location || "", args); url = filterRequest?.url || null; }
         else {
           const found = await this.run(t.id, MCP_SEARCH, { query: args.query });
           if (found?.error) throw error(found.error, found.code || "invalid");
@@ -2017,8 +2961,7 @@ class McpSession {
         if (!ref.url) throw error(blockedLinkedInUrlHint(rejectedUrl) || "URL outside the selected site scope", "blocked_url");
         if (!(await this.run(t.id, MCP_LINK, { href: ref.rawUrl, name: ref.name }))) throw error("stale element ref", "stale_ref");
         url = ref.url;
-      } else if (s.policy === "linkedin_read_only") { filterRequest = safeLinkedInUrlReport(args.url); url = filterRequest?.url || null; }
-      else url = this.scoped(`${args.url || ""}`);
+      } else url = scopedNavigateUrl || this.scoped(`${args.url || ""}`);
       if (!url) throw error(blockedLinkedInUrlHint(rejectedUrl) || "URL outside the selected site scope", "blocked_url");
       const nav = await this.navigated(t.id, () => x.tabs.update(t.id, { url }));
       const actualUrl = nav?.url || this.current(await this.page());
@@ -2064,7 +3007,7 @@ class McpSession {
       return { url, title: t.title || "", ...cards, ...(detail ? { detail } : {}), ...(detailWarning ? { detail_warning: detailWarning } : {}) };
     }
     if (action === "post_link") {
-      if (s.policy !== "linkedin_read_only") throw error("post_link needs linkedin_read_only policy", "permission_denied");
+      if (s.policy !== "web_interactive" || !/(^|\.)linkedin\.com$/i.test(new URL(this.current(t)).hostname)) throw error("post_link needs an interactive LinkedIn session", "permission_denied");
       if (Object.keys(args).some((key) => key !== "ref") || typeof args.ref !== "string" || !args.ref || args.ref.length > 200)
         throw error("post_link accepts only a post ref from snapshot.post_cards or cards.items[].id", "invalid_argument");
       let cardId = args.ref;
@@ -2147,20 +3090,54 @@ class McpSession {
     if (action === "snapshot") {
       const token = this.token;
       await this.run(t.id, WAIT_COMBO_OPTIONS, { timeout_ms: 1200 });
-      const raw = await this.run(t.id, SNAPSHOT_RAW);
+      const origin = new URL(url).origin;
+      const frameOrigins = await this.runAllFrames(t.id, FRAME_ORIGIN).catch(() => []);
+      const frameIds = [...new Set(frameOrigins.filter((frame) => frame.result === origin).map((frame) => Number(frame.frameId ?? 0)))];
+      if (!frameIds.includes(0)) frameIds.unshift(0);
+      const frameResults = await Promise.all(frameIds.map(async (frameId) => {
+        const pageArgs = { expand: args.expand === true, all: true };
+        const result = frameId === 0 ? await this.run(t.id, SNAPSHOT_RAW, pageArgs)
+          : await this.runFrame(t.id, frameId, SNAPSHOT_RAW, pageArgs).catch(() => null);
+        return result ? { frameId, raw: result } : null;
+      }));
+      const rawPages = frameResults.filter((frame) => frame?.raw && !frame.raw.error);
+      if (!rawPages.length) throw error("page snapshot could not be read in the top frame", "snapshot_failed");
+      const targetsAll = rawPages.flatMap(({ frameId, raw: page }) => (page.targets || []).map((target) => ({ ...target, frameId })));
+      const priority = (target) => target.danger && target.form_submit ? 0 : target.danger ? 1 : target.form_submit ? 2 : target.in_form ? 3
+        : /^(input|textarea|select)$/.test(target.tag) || ["combobox", "option", "textbox"].includes(target.role) ? 4 : 5;
+      // SNAPSHOT_RAW already orders controls within a document; preserve that order for equal priorities.
+      targetsAll.sort((a, b) => priority(a) - priority(b));
+      const offset = Math.max(0, Math.floor(Number(args.offset) || 0)), limit = Math.max(1, Math.min(500, Math.floor(Number(args.limit) || 100)));
+      const targetsPage = targetsAll.slice(offset, offset + limit);
+      const pageKey = (item) => `${Number(item.frameId || 0)}:${Number(item.element_index ?? item.index ?? -1)}`;
+      const targetPageKeys = new Set(targetsPage.map(pageKey));
+      const rawBase = rawPages.find((frame) => frame.frameId === 0)?.raw || rawPages[0]?.raw || {};
+      const pageNextOffset = offset + targetsPage.length < targetsAll.length ? offset + targetsPage.length : null;
+      const sharedTruncated = { ...(rawBase.truncated || {}) };
+      if (pageNextOffset !== null) sharedTruncated.targets = { ...(sharedTruncated.targets || {}), page: { offset, limit, targets_total: targetsAll.length, next_offset: pageNextOffset } };
+      const raw = { ...rawBase,
+        targets: targetsPage,
+        controls: rawPages.flatMap(({ frameId, raw: page }) => (page.controls || []).map((item) => ({ ...item, frameId }))),
+        links: rawPages.flatMap(({ frameId, raw: page }) => (page.links || []).map((item) => ({ ...item, frameId }))),
+        offset, limit, targets_total: targetsAll.length, truncated: sharedTruncated,
+        next_offset: pageNextOffset };
       if (token !== this.token) throw error("superseded: the snapshot came after its deadline", "timeout");
+      s.version++; // Every snapshot gets its own ref generation, including expand:true snapshots.
       const scan = await this.run(t.id, MCP_ATTACHMENT_SCAN, { allowedHosts: s.hosts }).catch(() => ({ links: [], attachments: [], blocks: [], loading: false }));
       const rawLinks = [...(raw?.links || [])];
       for (const link of scan.links || []) {
-        const at = rawLinks.findIndex((item) => Number(item.element_index ?? item.index) === Number(link.element_index));
+        const at = rawLinks.findIndex((item) => Number(item.frameId || 0) === 0 && Number(item.element_index ?? item.index) === Number(link.element_index));
         if (at >= 0) rawLinks[at] = { ...rawLinks[at], ...link, name: link.name || rawLinks[at].name,
           attachment_ref: !!(link.attachment_ref || rawLinks[at].attachment_ref), danger: !!(link.danger || rawLinks[at].danger) };
-        else rawLinks.push(link);
+        else rawLinks.push({ ...link, frameId: 0 });
       }
+      const previousRefs = args.expand === true ? new Map(s.refs) : new Map();
       s.refs.clear(); const links = [], controls = [], targets = [], passwordFields = [], byFingerprint = new Map(), byElement = new Map(); let serial = 0;
-      const keyOf = (x) => x?.fingerprint ? `${x.fingerprint.role}|${x.fingerprint.name}|${x.fingerprint.path_hash}` : "";
+      const snapshotTruncated = {}, rawTruncated = raw?.truncated || {};
+      if (rawTruncated.headings) snapshotTruncated.headings = { shared: rawTruncated.headings };
+      const keyOf = (x) => x?.fingerprint ? `${Number(x.frameId || 0)}|${x.fingerprint.role}|${x.fingerprint.name}|${x.fingerprint.path_hash}|${x.element_index ?? x.index ?? ""}` : "";
       const addRef = (target, extra = {}) => {
-        const elementKey = target.element_index != null && Number.isInteger(Number(target.element_index)) ? `${Number(target.element_index)}` : "";
+        const elementKey = target.element_index != null && Number.isInteger(Number(target.element_index)) ? `${Number(target.frameId || 0)}:${Number(target.element_index)}` : "";
         const existing = elementKey ? byElement.get(elementKey) : null;
         if (existing) {
           const kept = s.refs.get(existing);
@@ -2171,14 +3148,18 @@ class McpSession {
           if (keyOf(target)) byFingerprint.set(keyOf(target), existing);
           return existing;
         }
-        const ref = `r${s.version}_t${++serial}`;
+        const sameFingerprint = (a, b) => !!a && !!b && a.role === b.role && a.name === b.name && a.path_hash === b.path_hash;
+        const prior = [...previousRefs].find(([, value]) => value.page === t.url && Number(value.frameId || 0) === Number(target.frameId || 0)
+          && value.element_index != null && Number(value.element_index) === Number(target.element_index)
+          && value.tag === target.tag && value.name === target.name && sameFingerprint(value.fingerprint, target.fingerprint));
+        const ref = prior?.[0] || `r${s.version}_t${++serial}`;
         s.refs.set(ref, { ...target, ...extra, ...(target.attachment_ref ? { attachmentRef: true } : {}), selector: target.element_index != null ? "*" : (target.selector || "*"), index: Number(target.element_index ?? target.index) || 0, page: t.url, tab: s.current, version: s.version });
         if (elementKey) byElement.set(elementKey, ref);
         if (keyOf(target)) byFingerprint.set(keyOf(target), ref);
         return ref;
       };
       const post_cards = [];
-      if (s.policy === "linkedin_read_only") {
+      if (/(^|\.)linkedin\.com$/i.test(new URL(this.current(t)).hostname)) {
         const rawCards = await this.run(t.id, CARDS);
         const cards = cardsOf(rawCards, { policy: s.policy, hosts: s.hosts }, shortHash, (u) => this.scoped(u));
         if (cards.kind === "linkedin_posts") for (const card of cards.items) {
@@ -2192,7 +3173,7 @@ class McpSession {
       const comboView = (control, controlRef) => {
         if (!control.combobox) return null;
         const inputRef = controlRef ? s.refs.get(controlRef) : null;
-        const inputLocator = inputRef ? { selector: inputRef.selector, index: inputRef.index, fingerprint: inputRef.fingerprint, tag: inputRef.tag,
+        const inputLocator = inputRef ? { selector: inputRef.selector, index: inputRef.index, ...(inputRef.frameId > 0 ? { frameId: inputRef.frameId } : {}), fingerprint: inputRef.fingerprint, tag: inputRef.tag,
           type: inputRef.type, role: inputRef.role, name: inputRef.name } : null;
         const options = control.combobox.options.map((option) => {
           const { element_index, tag, type, role, name, kind, danger, fingerprint, datalist, list_id, ...publicOption } = option;
@@ -2203,11 +3184,11 @@ class McpSession {
               if (input) {
                 ref = `r${s.version}_t${++serial}`;
                 s.refs.set(ref, { tag: "option", type: "", role: "option", name: option.label, kind: "action", danger: false,
-                  selector: "*", index: input.index, page: t.url, tab: s.current, version: s.version,
+                  selector: "*", index: input.index, ...(input.frameId > 0 ? { frameId: input.frameId } : {}), page: t.url, tab: s.current, version: s.version,
                   datalistOption: { input: { ...input }, list_id: option.list_id || control.combobox.controls_id, value: option.value } });
               }
             } else {
-              ref = byFingerprint.get(keyOf(option)) || addRef({ ...option, tag: tag || "div", type: type || "", role: role || "option", name: name || option.label,
+              ref = byFingerprint.get(keyOf({ ...option, frameId: control.frameId })) || addRef({ ...option, frameId: control.frameId, tag: tag || "div", type: type || "", role: role || "option", name: name || option.label,
                 kind: "action", danger: false, fingerprint: fingerprint || { role: role || "option", name: name || option.label, path_hash: "" } });
               if (ref && inputLocator) {
                 const kept = s.refs.get(ref);
@@ -2220,7 +3201,7 @@ class McpSession {
         let toggle = null;
         if (control.combobox.toggle) {
           const rawToggle = control.combobox.toggle;
-          const toggleRef = byFingerprint.get(keyOf(rawToggle)) || addRef({ ...rawToggle, kind: "combobox_toggle", danger: false });
+          const toggleRef = byFingerprint.get(keyOf({ ...rawToggle, frameId: control.frameId })) || addRef({ ...rawToggle, frameId: control.frameId, kind: "combobox_toggle", danger: false });
           const kept = s.refs.get(toggleRef);
           if (kept) s.refs.set(toggleRef, { ...kept, kind: "combobox_toggle", ...(inputLocator ? { comboboxInput: inputLocator } : {}),
             comboboxControlsId: control.combobox.controls_id || "" });
@@ -2232,41 +3213,85 @@ class McpSession {
           active_descendant: control.combobox.active_descendant || null, ...(toggle ? { toggle } : {}), options, selected_option: selectedOption,
           ...(control.combobox.note ? { note: control.combobox.note } : {}) };
       };
-      for (const target of raw?.targets || []) {
-        if (!target.name) continue;
+      const rawTargets = raw?.targets || [];
+      const priorityTargets = rawTargets.filter((target) => target.form_button || target.danger);
+      const orderedTargets = [...priorityTargets, ...rawTargets.filter((target) => !target.form_button && !target.danger)];
+      const targetLimit = Math.max(120, priorityTargets.length);
+      let responseTargetsTruncated = false;
+      for (const sourceTarget of orderedTargets) {
+        const targetType = sourceTarget.type || sourceTarget.role || sourceTarget.tag || "control";
+        const targetIndex = Number.isInteger(Number(sourceTarget.element_index)) ? Number(sourceTarget.element_index) : Number(sourceTarget.index) || 0;
+        const target = { ...sourceTarget, name: sourceTarget.name || `Элемент без подписи (${targetType} #${targetIndex})` };
         const logout = LOGOUT_LABEL.test(`${target.name || ""}`) || /(?:^|\/)(?:logout|log-out|signout|sign-out)(?:\/|$)/i.test(`${target.url || ""}`);
         const safe = target.url ? this.scoped(target.url) : null;
-        if (target.url && !safe) continue;
-        const ref = addRef({ ...target, danger: !!target.danger || logout }, { ...(safe ? { url: safe, rawUrl: target.url } : {}) });
-        targets.push({ role: target.role || target.tag, name: target.name, ref, kind: target.kind || "action", danger: !!target.danger || logout,
-          ...(safe ? { url: redactMcpUrl(safe, { logout }) } : {}), ...(target.attachment_ref ? { attachment_ref: true } : {}) });
-        if (targets.length >= 120) break;
+        if (targets.length >= targetLimit) { responseTargetsTruncated = true; break; }
+        const rawUrl = /^https?:\/\//i.test(`${target.url || ""}`) ? target.url : undefined;
+        const blockedUrl = !!target.url && !rawUrl;
+        const ref = addRef({ ...target, danger: !!target.danger || logout }, { ...(safe ? { url: safe } : {}), ...(rawUrl ? { rawUrl } : {}), ...(blockedUrl ? { blockedUrl: true } : {}) });
+        targets.push({ tag: target.tag, type: target.type || "", role: target.role || target.tag, name: target.name, ref, selector: target.selector || "*", index: Number(target.element_index ?? target.index) || 0,
+          ...(Number(target.frameId || 0) > 0 ? { frame_id: Number(target.frameId) } : {}), ...(target.hidden ? { hidden: true, hidden_by: target.hidden_by || "visual_style" } : {}),
+          kind: target.kind || "action", danger: !!target.danger || logout,
+          ...(target.url ? { url: redactMcpUrl(safe || target.url, { logout }), ...(!safe ? { out_of_scope: true } : {}) } : {}),
+          ...(target.attachment_ref ? { attachment_ref: true } : {}) });
       }
+      if (rawTruncated.targets || responseTargetsTruncated) {
+        const { page, ...shared } = rawTruncated.targets || {};
+        snapshotTruncated.targets = { ...(Object.keys(shared).length ? { shared } : {}), ...(page ? { page } : {}), ...(responseTargetsTruncated ? { client_limit: targetLimit } : {}) };
+      }
+      let responseLinksTruncated = false;
       for (const link of rawLinks) {
-        const safe = this.scoped(link.href); if (!safe || !link.name) continue;
+        const safe = this.scoped(link.href);
+        if (!link.name) link.name = "Link";
+        if (links.length >= 100) { responseLinksTruncated = true; break; }
         const logout = !!link.danger || LOGOUT_LABEL.test(`${link.name || ""}`) || /(?:^|\/)(?:logout|log-out|signout|sign-out)(?:\/|$)/i.test(`${link.href || ""}`);
         const attachmentRef = !!link.attachment_ref;
-        const ref = byFingerprint.get(keyOf(link)) || addRef({ ...link, selector: "*", element_index: link.element_index, tag: "a", type: "", role: "link", kind: "navigation_open", danger: false, fingerprint: link.fingerprint }, { url: safe, rawUrl: link.href, attachmentRef });
+        const rawUrl = /^https?:\/\//i.test(`${link.href || ""}`) ? link.href : undefined;
+        const blockedUrl = !!link.href && !rawUrl;
+        const ref = byFingerprint.get(keyOf(link)) || addRef({ ...link, selector: "*", element_index: link.element_index, tag: "a", type: "", role: "link", kind: "navigation_open", danger: false, fingerprint: link.fingerprint },
+          { ...(safe ? { url: safe } : {}), ...(rawUrl ? { rawUrl } : {}), ...(blockedUrl ? { blockedUrl: true } : {}), attachmentRef });
         // AW-70: the link may reuse the ref of the same element found as a target — the attachment mark and its URL go to that ref too
         const kept = s.refs.get(ref);
         if (kept) s.refs.set(ref, { ...kept, ...(attachmentRef ? { attachmentRef: true } : {}), danger: !!kept.danger || logout,
-          url: kept.url || safe, rawUrl: kept.rawUrl || link.href });
+          ...(kept.url || safe ? { url: kept.url || safe } : {}), ...(kept.rawUrl || rawUrl ? { rawUrl: kept.rawUrl || rawUrl } : {}),
+          ...(kept.blockedUrl || blockedUrl ? { blockedUrl: true } : {}) });
         const target = targets.find((x) => x.ref === ref);
-        links.push({ role: "link", name: link.name, ref, url: redactMcpUrl(safe, { logout }), kind: "navigation_open", danger: !!target?.danger || logout, ...(attachmentRef ? { attachment_ref: true } : {}) });
-        if (links.length >= 100) break;
+        links.push({ role: "link", name: link.name, ref, url: redactMcpUrl(safe || link.href, { logout }), kind: "navigation_open", danger: !!target?.danger || logout,
+          ...(!safe ? { out_of_scope: true } : {}),
+          ...(Number(link.frameId || 0) > 0 ? { frame_id: Number(link.frameId) } : {}), ...(link.hidden ? { hidden: true, hidden_by: link.hidden_by || "visual_style" } : {}),
+          ...(attachmentRef ? { attachment_ref: true } : {}) });
       }
-      if (s.policy === "web_interactive") for (const control of raw?.controls || []) {
-        if (!control.name) continue;
-        const ref = control.secret ? null : byFingerprint.get(keyOf(control)) || addRef(control, { kind: control.kind || "action", danger: !!control.danger });
+      if (rawTruncated.links || responseLinksTruncated)
+        snapshotTruncated.links = { ...(rawTruncated.links ? { shared: rawTruncated.links } : {}), ...(responseLinksTruncated ? { client_limit: 100 } : {}) };
+      let unnamedControl = 0, responseControlsTruncated = false;
+      const rawControls = raw?.controls || [];
+      const priorityControls = rawControls.filter((control) => control.form_button || control.danger);
+      const orderedControls = [...priorityControls, ...rawControls.filter((control) => !control.form_button && !control.danger)];
+      const controlLimit = Math.max(100, priorityControls.length);
+      if (s.policy === "web_interactive") for (const rawControl of orderedControls) {
+        const controlName = `${rawControl.name || ""}`.trim();
+        const buttonInput = rawControl.tag === "input" && ["button", "submit", "reset", "image"].includes(`${rawControl.type || ""}`.toLowerCase());
+        const editable = (["input", "textarea", "select"].includes(rawControl.tag) && !buttonInput) || rawControl.editable_text === true || ["textbox", "combobox"].includes(rawControl.role);
+        const elementIndex = Number.isInteger(Number(rawControl.element_index)) ? Number(rawControl.element_index) : Number(rawControl.index) || 0;
+        const typeLabel = rawControl.type || rawControl.role || rawControl.tag || "control";
+        if (controls.length >= controlLimit) { responseControlsTruncated = true; break; }
+        const fallbackName = editable ? `Поле без подписи #${++unnamedControl} (${rawControl.type || rawControl.tag || "control"})`
+          : `Элемент без подписи (${typeLabel} #${elementIndex})`;
+        const control = controlName ? { ...rawControl, name: controlName } : { ...rawControl, name: fallbackName };
+        const transferSecret = control.secret && ["input", "textarea"].includes(control.tag) && control.type !== "password" && /(?:app[\s_-]*secret|client[\s_-]*secret|api[\s_-]*key|access[\s_-]*token|secret[\s_-]*(?:key|token)?)/i.test(control.name);
+        const ref = control.secret ? (transferSecret ? addRef(control, { secret: true, transferSecret: true }) : null)
+          : byFingerprint.get(keyOf(control)) || addRef(control, { kind: control.kind || "action", danger: !!control.danger });
         if (ref && control.combobox) {
           const kept = s.refs.get(ref);
           if (kept) s.refs.set(ref, { ...kept, comboboxControl: true });
         }
         const target = ref ? targets.find((x) => x.ref === ref) : null;
-        controls.push({ role: control.role || control.tag, name: control.name, ...(ref ? { ref } : {}), type: control.type, ...(target ? { kind: target.kind, danger: target.danger } : { kind: "action", danger: !!control.danger }),
+        controls.push({ role: control.role || control.tag, name: control.name, ...(ref ? { ref } : {}), type: control.type,
+          ...(!control.secret && typeof control.selector === "string" ? { selector: control.selector } : {}),
+          ...(!control.secret && Number.isInteger(control.index) ? { index: control.index } : {}),
+          ...(target ? { kind: target.kind, danger: target.danger } : { kind: "action", danger: !!control.danger }),
+          ...(control.hidden ? { hidden: true, hidden_by: control.hidden_by || "visual_style" } : {}),
           ...controlView(control), ...(control.combobox ? { combobox: comboView(control, ref) } : {}) });
-        if (control.secret) s.refs.delete(ref);   // a secret field is listed (filled or not), never a ref
-        if (controls.length >= 100) break;
+        if (control.secret && !transferSecret) s.refs.delete(ref);   // ordinary passwords/OTP stay without a generic ref
       }
       else for (const control of raw?.controls || []) {
         if (!control.name || !control.combobox?.toggle) continue;
@@ -2276,9 +3301,11 @@ class McpSession {
         const target = targets.find((x) => x.ref === ref);
         controls.push({ role: control.role || control.tag, name: control.name, ref, type: control.type,
           ...(target ? { kind: target.kind, danger: target.danger } : { kind: "action", danger: !!control.danger }),
+          ...(control.hidden ? { hidden: true, hidden_by: control.hidden_by || "visual_style" } : {}),
           ...controlView(control), combobox: comboView(control, ref) });
-        if (controls.length >= 100) break;
       }
+      if (rawTruncated.controls || responseControlsTruncated)
+        snapshotTruncated.controls = { ...(rawTruncated.controls ? { shared: rawTruncated.controls } : {}), ...(responseControlsTruncated ? { client_limit: controlLimit } : {}) };
       const fields = s.policy === "web_interactive" ? [] : (raw?.controls || []).filter((c) => c.name && (c.filled || c.checked || (c.value && c.tag !== "button"))).slice(0, 50).map((c) => ({ name: c.name, type: c.type || c.tag, ...controlView(c) }));
       // AW-58: password refs are a separate capability. Generic fill still gets no password ref; local confirmation is requested only when the owner enabled it.
       // Enumerate accessible frames, but expose no field value to the MCP result.
@@ -2311,26 +3338,38 @@ class McpSession {
       const thread = await this.run(t.id, THREAD_MESSAGES).catch(() => null);
       const declared = (scan.blocks || []).reduce((sum, block) => sum + (Number(block.declared_count) || 0), 0);
       return { url, title: t.title || "", tab_id: s.current, headings: raw?.headings || [], links, controls, targets,
+        offset: raw.offset, limit: raw.limit, total: raw.targets_total, next_offset: raw.next_offset,
+        ...(Object.keys(snapshotTruncated).length ? { truncated: snapshotTruncated } : {}),
         ...(attachments.length || scan.blocks?.length ? { attachments, attachments_state: scan.loading ? "loading" : "ready", attachments_declared: declared || null, attachment_groups: attachmentGroups } : {}),
         ...(post_cards.length ? { post_cards } : {}), ...(passwordFields.length ? { password_fields: passwordFields } : {}), ...(thread?.messages?.length ? thread : {}), ...(fields.length ? { fields } : {}) };
     }
     if (action === "screenshot") {
       // only the session's own tab: made the visible one of the session's own window, never another tab of the owner
-      if (!t.active && s.attached) throw error("the handed-over tab is not the visible one in the owner's window: a screenshot would show another of his tabs — ask him to switch to it", "busy");
-      if (!t.active) { await x.tabs.update(t.id, { active: true }); await sleep(300); }
+      if (!t.active && s.attached) throw error("нужна видимая вкладка: переключите на переданную вкладку и повторите снимок", "visible_tab_required");
+      if (!t.active) { await x.tabs.update(t.id, { active: true, autoDiscardable: false }); await sleep(300); }
       const w = await Promise.resolve(x.windows?.get?.(t.windowId)).catch(() => null);
       if (w?.state === "minimized") throw error("the session's window is minimized: a screenshot is not possible until the owner restores it", "busy");
+      const allowFocus = args.allow_focus === true || await showAiWindowOnTop(x);
+      const lastFocused = allowFocus ? await Promise.resolve(x.windows?.getLastFocused?.()).catch(() => null) : null;
+      if (w?.focused !== true && !allowFocus) throw error("нужна видимая вкладка: снимок требует видимое окно; повторите screenshot с args.allow_focus=true, чтобы временно показать окно и восстановить фокус", "visible_tab_required");
       let shot;
-      try { shot = await x.tabs.captureVisibleTab(t.windowId, { format: "png" }); }
+      try {
+        if (allowFocus && w?.focused !== true) await Promise.resolve(x.windows?.update?.(t.windowId, { focused: true }));
+        shot = await captureVisibleTaskTab(x.tabs, t.windowId, t.id);
+      }
       catch (e) {
         const reason = `${e?.message || e}`;
-        // AW-79: only a PDF is routed to attachment_read; on an ordinary page Chrome allows an extension screenshot only with
-        // activeTab (the owner clicked the extension on this tab — the hand-over does it) or access to all sites, which we never ask
+        if (e?.code === "TASK_TAB_NOT_ACTIVE") throw error("the session tab was no longer active while capturing", "busy");
+        // captureVisibleTab requires either activeTab from an explicit user gesture or <all_urls>; remote MCP commands have no
+        // tab-specific gesture. The manifest grants <all_urls>, while this handler still captures only its own session's active tab.
         if (pdfLikeUrl(url) || /chrome-extension:\/\/.*pdf/i.test(reason))
           throw error(`Chrome refused a screenshot of this PDF viewer because its internal viewer origin is not covered by the site's permission. Use attachment_read {url:"${url}"} to read the document; no broader site permission is needed.`, "attachment_read_available");
-        if (/(?:<all_urls>|activeTab)/i.test(reason))
+        if (s.attached && /(?:<all_urls>|activeTab)/i.test(reason))
           throw error("Chrome lets the extension take a screenshot only of a tab the owner handed over through the extension (until it leaves that site); this page is not one. Use read or snapshot to see the page, or ask the owner to hand the tab over.", "screenshot_not_permitted");
         throw error(`screenshot capture failed: ${reason}`, "screenshot_failed");
+      } finally {
+        if (allowFocus && Number.isInteger(lastFocused?.id) && lastFocused.id !== t.windowId)
+          await Promise.resolve(x.windows?.update?.(lastFocused.id, { focused: true })).catch(() => {});
       }
       const still = await this.page();
       if (!still.active || still.id !== t.id) throw error("the session tab was not the visible one while capturing", "busy");
@@ -2345,12 +3384,17 @@ class McpSession {
 /** Device-wide coordinator. Each MCP session owns a separate McpSession instance and operation queue. */
 export class McpSessions {
   constructor(deps) {
-    this.deps = deps; this.x = deps.ext; this._callCore = deps.call; this.log = deps.log || (() => {}); this.changed = deps.changed || (() => {});
-    this.sessions = new Map(); this.handovers = []; this.cap = MCP_SESSION_CAP; this.loaded = null; this.persisting = Promise.resolve(); this.lostIds = [];
+    this.deps = deps; this.x = deps.ext; this._callCore = deps.call; this.log = deps.log || (() => {}); this.changed = deps.changed || (() => {}); this.debugTools = !!deps.debugTools;
+    this.sessions = new Map(); this.handovers = []; this.handoverChats = {}; this.cap = MCP_SESSION_CAP; this.loaded = null; this.persisting = Promise.resolve(); this.lostIds = [];
     this._onPermission = null; this.utility = new McpSession(deps, this);
     this.deps.deadlines = this.utility.deadlines;
   }
   get callCore() { return this._callCore; }
+  async respondSupportRequest(requestId, approve) {
+    const r = await this.callCore("mcp_handover", { action: "support_request_response", support_request_id: Number(requestId), approve: !!approve }, { timeoutMs: 15000 });
+    await Promise.resolve(this.x.notifications?.clear?.(`support-request:${Number(requestId)}`)).catch(() => {});
+    return r;
+  }
   set callCore(fn) { this._callCore = fn; this.deps.call = fn; this.utility.callCore = fn; for (const m of this.sessions.values()) m.callCore = fn; }
   get s() { return this.primary()?.s || null; }
   get defaults() { return this.utility.defaults; }
@@ -2365,6 +3409,14 @@ export class McpSessions {
   primary() { return [...this.sessions.values()].find((m) => m.s) || null; }
   statuses() { return [...this.sessions.values()].map((m) => m.status()).filter(Boolean); }
   status() { return this.statuses()[0] || null; }
+  answerOwnerTurn(operationId, nonce, result, tabId = null, ownerTurn = null) {
+    for (const session of this.sessions.values()) {
+      const pending = session.ownerTurns.get(Number(operationId));
+      if (!pending || (Number.isInteger(tabId) && pending.tabId !== tabId)) continue;
+      return session.answerOwnerTurn(operationId, nonce, result, tabId, ownerTurn);
+    }
+    return false;
+  }
   /** Browser tab ids controlled by live page sessions (housekeeping has no page to badge). */
   badgeTabs() {
     const tabs = new Map();
@@ -2372,7 +3424,8 @@ export class McpSessions {
       const s = m.s; if (!s || s.purpose === "housekeeping") continue;
       for (const tabId of s.tabs.values()) if (Number.isInteger(tabId) && tabId >= 0) {
         const previous = tabs.get(tabId);
-        tabs.set(tabId, { session_id: s.id, paused: !!s.paused || !!previous?.paused });
+        tabs.set(tabId, { session_id: s.id, paused: !!s.paused || !!previous?.paused,
+          owner_turn: [...m.ownerTurns.values()].some((turn) => turn.tabId === tabId) || !!previous?.owner_turn });
       }
     }
     return tabs;
@@ -2392,8 +3445,9 @@ export class McpSessions {
   }
   async load() {
     this.loaded ||= (async () => {
-      const saved = await this.x.storage.local.get([MCP_SESSIONS_KEY, KEY, HKEY, DKEY, MCP_SESSION_CAP_KEY]).catch(() => ({}));
+      const saved = await this.x.storage.local.get([MCP_SESSIONS_KEY, KEY, HKEY, HCHAT_KEY, DKEY, MCP_SESSION_CAP_KEY]).catch(() => ({}));
       this.handovers = (Array.isArray(saved[HKEY]) ? saved[HKEY] : []).filter((x) => x?.id && x.expires > Date.now());
+      this.handoverChats = saved[HCHAT_KEY] && typeof saved[HCHAT_KEY] === "object" ? saved[HCHAT_KEY] : {};
       this.utility.defaults = saved[DKEY] || null;
       this.cap = Number.isInteger(saved[MCP_SESSION_CAP_KEY]) ? clamp(saved[MCP_SESSION_CAP_KEY], 1, 8) : MCP_SESSION_CAP;
       const records = Array.isArray(saved[MCP_SESSIONS_KEY]) ? saved[MCP_SESSIONS_KEY] : (saved[KEY]?.id ? [saved[KEY]] : []);
@@ -2411,12 +3465,13 @@ export class McpSessions {
     const s = m.s; if (!s) return null;
     return { id: s.id, policy: s.policy, purpose: s.purpose || "browser", hosts: s.hosts, windowId: s.windowId, tabs: [...s.tabs], current: s.current, next: s.next, version: s.version,
       refs: [...s.refs], leaseUntil: s.leaseUntil, startedAt: s.startedAt, attached: !!s.attached, origin: s.origin || null, title: s.title || "", wrote: !!s.wrote,
-      endsAt: s.endsAt || null, idleUntil: s.idleUntil || null, capAt: s.capAt || null, duration: s.duration || null, passwordTouched: !!s.passwordTouched, paused: !!s.paused, linkedinFilters: s.linkedinFilters || null };
+      endsAt: s.endsAt || null, idleUntil: s.idleUntil || null, capAt: s.capAt || null, duration: s.duration || null, passwordTouched: !!s.passwordTouched, paused: !!s.paused,
+      supportIndicator: !!s.supportIndicator, linkedinFilters: s.linkedinFilters || null, handoverId: s.handoverId || null };
   }
   persist() {
     this.persisting = this.persisting.catch(() => {}).then(async () => {
       const sessions = [...this.sessions.values()].map((m) => this.serialize(m)).filter(Boolean);
-      const state = { [MCP_SESSIONS_KEY]: sessions, [HKEY]: this.handovers, [MCP_SESSION_CAP_KEY]: this.cap };
+      const state = { [MCP_SESSIONS_KEY]: sessions, [HKEY]: this.handovers, [HCHAT_KEY]: this.handoverChats, [MCP_SESSION_CAP_KEY]: this.cap };
       if (this.utility.defaults) state[DKEY] = this.utility.defaults;
       await this.x.storage.local.set(state);
       await this.x.storage.local.remove(KEY).catch(() => {});
@@ -2444,11 +3499,16 @@ export class McpSessions {
   }
   async sync() {
     await this.load();
-    const ids = this.statuses().map((s) => s.session_id);
-    if (!ids.length && !this.lostIds.length) return;
-    await this.callCore("mcp_event", { session_id: "", session_ids: ids, event: "sync" }, { timeoutMs: 30000 }).catch((e) => this.log(`mcp sync not delivered: ${e?.message || e}`));
-    this.lostIds = [];
+    // a session that is being opened right now is held too: the core must not call it lost
+    const ids = [...new Set([...this.statuses().map((s) => s.session_id), ...[...this.sessions.entries()].filter(([, m]) => m.opening).map(([id]) => id)])].filter(Boolean);
+    const lost = [...this.lostIds];
+    if (!ids.length && !lost.length) return;
+    try { await this.callCore("mcp_event", { session_id: "", session_ids: ids, event: "sync" }, { timeoutMs: 30000 }); }
+    catch (e) { this.log(`mcp sync not delivered: ${e?.message || e}`); return; }   // told again after the next welcome
+    this.lostIds = this.lostIds.filter((id) => !lost.includes(id));
   }
+  /** A session ended here with its lease: the core is told now, or after the next welcome when the browser is offline. */
+  leaseEnded(id) { if (id && !this.lostIds.includes(id)) this.lostIds = [...this.lostIds, id].slice(-20); return this.sync(); }
   async expire() { await this.load(); await Promise.all([...this.sessions.values()].map((m) => m.expire().catch(() => {}))); }
   async warnNow() { await this.load(); await Promise.all([...this.sessions.values()].map((m) => m.warnNow().catch(() => {}))); }
   markText(sessionId = "") { return (this.sessions.get(sessionId) || this.primary() || this.utility).markText(); }

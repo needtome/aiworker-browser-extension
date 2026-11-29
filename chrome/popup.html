@@ -10,38 +10,93 @@
   <main class="wrap">
     <header class="head">
       <img src="icons/icon-32.png" width="24" height="24" alt="">
-      <h1>AI Worker</h1>
+      <h1>AI Worker <span class="popup-version" id="popupVersion"></span></h1>
     </header>
+    <button type="button" class="btn" id="prof-inspector-button" data-i18n="chat_open_button">Чат</button>
 
+    <section class="pairings" aria-labelledby="pairings-heading">
+      <h2 id="pairings-heading" data-i18n="pairings_heading">Подключения</h2>
+      <p class="note" data-i18n="pair_unified_hint">Введите код подключения из kra.name или Gloap — сервис определится автоматически.</p>
+      <p class="note"><a id="pair-panel-link" href="https://kra.name/app/panel/browsers" target="_blank" rel="noopener noreferrer" data-i18n="pair_panel_link">Открыть браузеры в панели AI Worker</a></p>
+      <div hidden><button id="connect-install-btn" type="button"></button><p id="connect-install-error"></p></div>
+      <section id="pair" class="pair-code">
+        <form id="pair-form" novalidate>
+          <label for="code" data-i18n="pair_unified_code_label">Код подключения</label>
+          <input id="code" name="code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="64" aria-describedby="code-hint">
+          <input id="name" type="hidden" value="">
+          <p class="note" id="code-hint" data-i18n="pair_unified_hint">Введите код подключения из kra.name или Gloap — сервис определится автоматически.</p>
+          <button type="submit" class="btn primary" id="pair-btn" data-i18n="pair_button">Подключить</button>
+          <p class="error" id="pair-error" role="alert" hidden></p>
+        </form>
+      </section>
+    </section>
+
+    <section class="tab-panel" id="panel-gloap" role="tabpanel" aria-labelledby="tab-gloap">
+      <article class="pairing-card" id="gloap-pairing-card">
+        <strong id="gloap-pairing-title">Gloap — ИИ-инспектор</strong>
+        <p id="gloap-pairing-status" class="sr" role="status"></p>
+        <section id="gloap-approved-sites" class="gloap-host-policy" hidden>
+          <h3 id="gloap-approved-sites-heading"></h3>
+          <p id="gloap-approved-sites-list" class="gloap-pair-hosts"></p>
+        </section>
+        <p id="gloap-last-job" class="note" hidden></p>
+        <p id="gloap-last-error" class="error" role="alert" hidden></p>
+        <div id="gloap-host-notice" class="perm perm--warn" hidden aria-live="polite">
+          <strong><span data-i18n="gloap_host_pending_badge">Gloap просит доступ</span> · <span id="gloap-host-count"></span></strong>
+          <ul id="gloap-host-requests" class="gloap-host-requests"></ul>
+          <p id="gloap-host-error" class="error" role="alert" hidden></p>
+          <a class="hint" href="options.html" data-i18n="gloap_manage_hosts">Управлять сайтами в настройках</a>
+        </div>
+        <div id="gloap-permission" class="perm perm--warn" hidden>
+          <p id="gloap-permission-text"></p>
+          <button type="button" class="btn primary" id="gloap-permission-btn" data-i18n="gloap_allow_site">Разрешить доступ ко всем сайтам</button>
+        </div>
+        <form id="gloap-pair-form" novalidate hidden>
+          <label for="gloap-code" data-i18n="gloap_code_label">Одноразовый код из кабинета Gloap</label>
+          <input id="gloap-code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="64">
+          <a class="hint" href="https://gloap.net/" target="_blank" rel="noopener" data-i18n="gloap_cabinet_link">Кабинет ИИ-инспектора Gloap</a>
+          <button type="submit" class="btn primary" id="gloap-pair-btn" data-i18n="gloap_pair_button">Подключить Gloap</button>
+          <p class="error" id="gloap-pair-error" role="alert" hidden></p>
+        </form>
+        <div id="gloap-pair-review" class="gloap-pair-review" hidden>
+          <p id="gloap-pair-review-text"></p><p id="gloap-pair-review-hosts" class="gloap-pair-hosts"></p><p id="gloap-pair-review-note" class="note"></p>
+          <div class="row"><button type="button" class="btn primary" id="gloap-pair-confirm" data-i18n="gloap_pair_confirm">Подключить</button><button type="button" class="btn" id="gloap-pair-cancel" data-i18n="gloap_pair_cancel">Отмена</button></div>
+          <p class="error" id="gloap-pair-review-error" role="alert" hidden></p>
+        </div>
+        <div class="forget" id="gloap-disconnect-area" hidden>
+          <button type="button" class="btn danger" id="gloap-disconnect" data-i18n="gloap_disconnect">Отключить Gloap</button>
+          <p class="error" id="gloap-disconnect-error" role="alert" hidden></p>
+        </div>
+      </article>
+    </section>
+
+    <section class="tab-panel" id="panel-aiw" role="tabpanel" aria-labelledby="tab-aiw">
+      <div id="aiw-pairing-card">
+        <strong id="aiw-pairing-title" class="sr">AI Worker</strong>
+        <p id="aiw-pairing-status" class="sr" role="status">Загрузка…</p>
+        <div class="forget" id="aiw-disconnect-area" hidden>
+          <button type="button" class="btn link" id="forget-btn" data-i18n="pair_disconnect">Отключить AI Worker</button>
+          <div id="forget-confirm" hidden>
+            <p data-i18n="pair_disconnect_confirm">Браузер перестанет получать задания. Подключить снова можно новым кодом.</p>
+            <div class="row">
+              <button type="button" class="btn danger" id="forget-yes" data-i18n="pair_disconnect">Отключить</button>
+              <button type="button" class="btn" id="forget-no" data-i18n="cancel">Отмена</button>
+            </div>
+            <p class="error" id="forget-error" role="alert" hidden></p>
+          </div>
+        </div>
+      </div>
     <section id="connection" class="connection" aria-label="Подключение браузера" data-i18n-aria-label="pair_section_label">
       <p class="status" id="status" role="status" aria-live="polite">Загрузка…</p>
       <p class="error" id="badge-error" role="alert" hidden></p>
       <p class="update-notice" id="self-update-notice" role="status" aria-live="polite" hidden></p>
 
-      <section id="pair" hidden>
-        <button type="button" class="btn primary" id="connect-install-btn" data-i18n="pair_install_button">Подключить</button>
-        <p class="error" id="connect-install-error" role="alert" hidden></p>
-        <p class="note" data-i18n="pair_install_hint">Откроется страница AI Worker для входа и подтверждения подключения.</p>
-        <details style="margin-top:12px">
-          <summary data-i18n="pair_manual_summary">Ввести код вручную</summary>
-        <form id="pair-form" novalidate>
-          <label for="code" data-i18n="pair_code_label">Код из панели</label>
-          <input id="code" name="code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="64" aria-describedby="code-hint code-once">
-          <a class="hint" id="code-hint" href="https://kra.name/app/panel/browsers" target="_blank" rel="noopener" data-i18n="pair_panel_link">Панель AI Worker → Задания ИИ-сотрудникам → Браузеры → Подключить браузер</a>
-          <p class="note" id="code-once" data-i18n="pair_code_once">Код одноразовый — после подключения он больше не нужен.</p>
-          <label for="name"><span data-i18n="pair_name_label">Название браузера</span> <span class="opt" data-i18n="pair_optional">(необязательно)</span></label>
-          <input id="name" name="name" type="text" autocomplete="off" maxlength="80" placeholder="например, Ноутбук Ольги" data-i18n-placeholder="pair_name_placeholder">
-          <button type="submit" class="btn primary" id="pair-btn" data-i18n="pair_manual_button">Подключить по коду</button>
-          <p class="error" id="pair-error" role="alert" hidden></p>
-        </form>
-        </details>
-      </section>
-
       <section id="paired" hidden>
         <p class="device" id="device"></p>
         <section id="owner-handoff" class="perm perm--warn" hidden aria-live="assertive">
           <strong id="owner-handoff-title">Завершите регистрацию</strong>
-          <p data-i18n="owner_handoff_help">Заполните форму и отправьте её сами. AI Worker не нажимает кнопку отправки и не проходит CAPTCHA.</p>
+          <p id="owner-handoff-actions"></p>
+          <p id="owner-handoff-filled" class="hint"></p>
           <div class="row">
             <button type="button" class="btn primary" id="owner-handoff-done" data-i18n="owner_handoff_done">Готово</button>
             <button type="button" class="btn" id="owner-handoff-skip" data-i18n="owner_handoff_skip">Пропустить</button>
@@ -58,6 +113,8 @@
         </details>
         <div id="perm" class="perm perm--warn" hidden>
           <p id="perm-text"></p>
+          <p id="perm-error" class="error" role="alert" hidden></p>
+          <p id="mcp-panel-link-row" hidden><a id="mcp-panel-link" href="https://kra.name/app/panel/browsers" target="_blank" rel="noopener noreferrer" data-i18n="mcp_panel_link">Открыть настройки этого браузера в панели</a></p>
           <button type="button" class="btn primary" id="perm-btn">Разрешить доступ к сайтам</button>
         </div>
         <div id="allsites" class="perm perm--all" hidden>
@@ -90,20 +147,12 @@
         </div>
         <button type="button" class="btn danger" id="stop-btn" hidden>Остановить</button>
         <button type="button" class="btn" id="reconnect-btn" hidden>Подключиться снова</button>
-        <div class="forget">
-          <button type="button" class="btn link" id="forget-btn">Отключить этот браузер</button>
-          <div id="forget-confirm" hidden>
-            <p>Браузер перестанет получать задания. Подключить снова можно новым кодом из панели.</p>
-            <div class="row">
-              <button type="button" class="btn danger" id="forget-yes">Отключить</button>
-              <button type="button" class="btn" id="forget-no">Отмена</button>
-            </div>
-            <p class="error" id="forget-error" role="alert" hidden></p>
-          </div>
-        </div>
       </section>
     </section>
-
+    <section class="perm" aria-label="Поведение окна ИИ">
+      <label class="check"><input type="checkbox" id="show-ai-window-on-top"> Показывать окно ИИ поверх</label>
+      <p class="hint">Включает прежнее поведение: окна сеансов и действий владельца могут выходить на передний план.</p>
+    </section>
     <details class="badge-legend">
       <summary data-i18n="badge_legend_heading">Что означают значки</summary>
       <ul>
@@ -114,13 +163,14 @@
         <li><code>AI</code><span data-i18n="badge_legend_ai">ИИ работает; число означает несколько сеансов</span></li>
         <li><code>▶</code><span data-i18n="badge_legend_scheduled">Выполняется задание по расписанию</span></li>
         <li><code>AI▶</code><span data-i18n="badge_legend_combined">Одновременно работают ИИ и задание</span></li>
-        <li><code> </code><span data-i18n="badge_legend_idle">Подключено и простаивает</span></li>
+        <li><code>✓</code><span data-i18n="badge_legend_idle">Подключено и простаивает</span></li>
       </ul>
     </details>
 
     <section id="vault-section" class="vault-section">
       <h2 data-i18n="vault_heading">Хранилище паролей</h2>
       <button type="button" class="btn" id="vault-button"><span id="vault-mark" class="vault-mark" aria-hidden="true"></span> <span data-i18n="vault_open">Открыть хранилище</span> <span id="vault-state" class="vault-state"></span></button>
+    </section>
     </section>
   </main>
   <script type="module" src="popup.mjs"></script>

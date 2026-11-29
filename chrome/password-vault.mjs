@@ -273,15 +273,21 @@ export class PasswordVault {
     if (this.now() - Number(saved.last_activity || 0) >= VAULT_IDLE_MS) { await this.clearSession(); return true; }
     return false;
   }
+  async restoreFromSession(saved) {
+    this.raw = unb64(saved.key); this.key = await this.aesKey(this.raw, ["encrypt", "decrypt"]);
+    const env = await this.readEnvelope(); this.data = await this.decryptEnvelope(env, this.raw);
+    this.writePublic = env?.write_public_key || null; this.writeKeyId = env?.write_key_id || null;
+    this.writePrivateKey = this.data.write_key ? await this.unwrapPrivate(this.data.write_key, this.raw) : null;
+    this.lastActivity = Number(saved.last_activity) || 0;
+    if (this.writePrivateKey) await this.mergePending();
+    return this.data;
+  }
   async touch() {
     await this.expire();
     if (!this.raw) {
       const s = await this.ext.storage.session.get(SESSION_KEY), saved = s?.[SESSION_KEY];
       if (!saved?.key) throw fail("Хранилище заблокировано. Откройте его и введите мастер-фразу.", "vault_locked");
-      this.raw = unb64(saved.key); this.key = await this.aesKey(this.raw, ["encrypt", "decrypt"]);
-      const env = await this.readEnvelope(); this.data = await this.decryptEnvelope(env, this.raw);
-      this.writePublic = env?.write_public_key || null; this.writeKeyId = env?.write_key_id || null;
-      this.writePrivateKey = this.data.write_key ? await this.unwrapPrivate(this.data.write_key, this.raw) : null;
+      await this.restoreFromSession(saved);
     }
     this.lastActivity = this.now();
     if (!this.persistentUnlock) await this.ext.storage.session.set({ [SESSION_KEY]: { key: b64(this.raw), last_activity: this.lastActivity } });
@@ -364,10 +370,7 @@ export class PasswordVault {
       const s = await this.ext.storage.session.get(SESSION_KEY), saved = s?.[SESSION_KEY];
       if (saved?.key) {
         try {
-          this.raw = unb64(saved.key); this.key = await this.aesKey(this.raw, ["encrypt", "decrypt"]);
-          const env = await this.readEnvelope(); this.data = await this.decryptEnvelope(env, this.raw); this.writePublic = env?.write_public_key || null; this.writeKeyId = env?.write_key_id || null;
-          this.writePrivateKey = this.data.write_key ? await this.unwrapPrivate(this.data.write_key, this.raw) : null; this.lastActivity = Number(saved.last_activity) || 0;
-          if (this.writePrivateKey) await this.mergePending();
+          await this.restoreFromSession(saved);
         }
         catch { await this.clearSession(); }
       }
