@@ -1,6 +1,13 @@
 import { attachmentPermissionText } from "./attachment-i18n.mjs";
+import { detectPairingProvider } from "./pair-code.mjs";
+import { handoverThenOpenPanel } from "./chat-client.mjs";
+import { browserPanelUrl, renderPanelGuidance } from "./panel-links.mjs";
+import { ownerHandoffForTab } from "./owner-handoff-ui.mjs";
+import { openPanelForTab } from "./panel.mjs";
+import { permissionRequestFailureMessage } from "./permission-help.mjs";
+import { SHOW_AI_WINDOW_ON_TOP_KEY } from "./window-preferences.mjs";
 
-// The popup (ADR 098, stage 5): pairing with the code from the panel, the connection and the run, «Остановить», the
+// The popup (ADR 098, stage 5): pairing, the connection and the run, «Остановить», the
 // permission for the task's sites and «Отключить этот браузер». The state lives in the service worker (background.mjs);
 // permissions.request is called right in the click handler — the browser grants it only from a user gesture here.
 
@@ -10,6 +17,9 @@ await initLocale();
 const uiLanguage = currentLanguage();
 const $ = (id) => document.getElementById(id);
 let state = null;
+let popupTabId = null;
+let gloapHostActionError = "";
+let gloapPairReviewError = "";
 const ALL_SITES = ["https://*/*", "http://*/*"];
 
 function localizeMarkup() {
@@ -19,6 +29,18 @@ function localizeMarkup() {
   document.querySelectorAll("[data-i18n-aria-label]").forEach((el) => { el.setAttribute("aria-label", tr(el.dataset.i18nAriaLabel, el.getAttribute("aria-label") || "")); });
 }
 localizeMarkup();
+
+const showAiWindowOnTop = $("show-ai-window-on-top");
+Promise.resolve(ext.storage.local.get(SHOW_AI_WINDOW_ON_TOP_KEY)).then((stored) => {
+  showAiWindowOnTop.checked = stored?.[SHOW_AI_WINDOW_ON_TOP_KEY] === true;
+}).catch(() => { showAiWindowOnTop.checked = false; });
+showAiWindowOnTop.addEventListener("change", async () => {
+  const requested = showAiWindowOnTop.checked;
+  try { await ext.storage.local.set({ [SHOW_AI_WINDOW_ON_TOP_KEY]: requested }); }
+  catch { showAiWindowOnTop.checked = !requested; }
+});
+
+const tabIds = { aiw: "tab-aiw", gloap: "tab-gloap" };
 
 function send(cmd, extra = {}) { return Promise.resolve(ext.runtime.sendMessage({ cmd, ...extra })).catch((e) => ({ ok: false, message: `${e?.message || e}` })); }
 
@@ -34,6 +56,16 @@ function healthState(at, freshMs, freshName) {
 }
 
 $("vault-button").addEventListener("click", () => { Promise.resolve(ext.runtime.openOptionsPage()).catch(() => {}); });
+const inspectorButton = $("prof-inspector-button");
+inspectorButton.hidden = typeof ext.sidePanel?.open !== "function" && typeof ext.sidebarAction?.open !== "function";
+inspectorButton.addEventListener("click", async () => {
+  try {
+    const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+    if (!Number.isInteger(tab?.id)) throw new Error("active tab unavailable");
+    await openPanelForTab(ext, tab.id);
+    window.close();
+  } catch { inspectorButton.textContent = tr("chat_open_error", "Не удалось открыть чат"); }
+});
 // the vault's state at a glance (owner, 23.10.2026): ✕ not set up, 🔒 locked, ✓ open
 send("vault_status").then((r) => {
   const s = r?.summary || {}, [mark, text, cls] = !s.exists ? ["✕", tr("vault_not_initialized"), "off"] : s.unlocked ? ["✓", tr("vault_unlocked"), "on"]
@@ -42,48 +74,150 @@ send("vault_status").then((r) => {
 });
 
 function render(st) {
-  state = st || state; if (!state) return;
+  if (st) state = { ...(state || {}), ...st, gloap: st.gloap ?? state?.gloap };
+  if (!state) return;
   const s = state;
+  $("panel-aiw").hidden = false; $("panel-gloap").hidden = false;
+  renderPairings(s);
   const badgeError = $("badge-error");
   badgeError.hidden = !s.badge_error;
-  badgeError.textContent = s.badge_error ? `${tr("badge_error_label", "Последняя ошибка")}: ${s.badge_error}` : "";
+  renderPanelGuidance(badgeError, s.badge_error ? `${tr("badge_error_label", "Последняя ошибка")}: ${s.badge_error}` : "", s.device?.id, tr("pair_panel_link", "Открыть браузеры в панели AI Worker"));
   const updateNotice = $("self-update-notice"), update = s.self_update;
   updateNotice.hidden = !update?.deferred;
   updateNotice.textContent = update?.deferred
     ? tr("self_update_notice", "Доступна версия $version$ — перезагрузится, когда закончатся задания".replace("$version$", update.available_version), [update.available_version])
     : "";
-  $("pair").hidden = s.paired; $("paired").hidden = !s.paired;
+  $("pair").hidden = !!s.paired && s.gloap?.paired === true; $("paired").hidden = !s.paired;
   const el = $("status");
-  if (!s.paired) { el.textContent = s.error ? tr("pair_status_unpaired_error", "Не подключено: $error$", { error: s.error }) : tr("pair_status_unpaired", "Браузер не подключён к AI Worker"); el.dataset.kind = s.error ? "bad" : ""; }
+  if (!s.paired) { renderPanelGuidance(el, s.error ? tr("pair_status_unpaired_error", "Не подключено: $error$", [s.error]) : tr("pair_status_unpaired", "Браузер не подключён к AI Worker"), s.device?.id, tr("pair_panel_link", "Открыть браузеры в панели AI Worker")); el.dataset.kind = s.error ? "bad" : ""; }
   else if (s.running) { el.textContent = s.running.account_name
-    ? tr("pair_status_running_account", "Выполняется задание «$name$» аккаунта «$account$»", { name: s.running.name, account: s.running.account_name })
-    : tr("pair_status_running", "Выполняется задание «$name$»", { name: s.running.name }); el.dataset.kind = "run"; }
+    ? tr("pair_status_running_account", "Выполняется задание «$name$» аккаунта «$account$»", [s.running.name, s.running.account_name])
+    : tr("pair_status_running", "Выполняется задание «$name$»", [s.running.name]); el.dataset.kind = "run"; }
   else if (s.conn === "connected") { el.textContent = tr("pair_status_connected", "Подключено к серверу"); el.dataset.kind = "ok"; }
   else if (s.conn === "connecting") { el.textContent = tr("pair_status_connecting", "Подключение к серверу…"); el.dataset.kind = ""; }
-  else { el.textContent = tr("pair_status_no_connection", "Нет связи с сервером: $error$", { error: s.error || "" }); el.dataset.kind = "bad"; }
-  $("device").textContent = s.device?.name ? tr("pair_device_name", "Этот браузер: $name$", { name: s.device.name }) : "";
+  else { renderPanelGuidance(el, tr("pair_status_no_connection", "Нет связи с сервером: $error$", [s.error || ""]), s.device?.id, tr("pair_panel_link", "Открыть браузеры в панели AI Worker")); el.dataset.kind = "bad"; }
+  $("device").textContent = s.device?.name ? tr("pair_device_name", "Этот браузер: $name$", [s.device.name]) : "";
   if (document.activeElement !== $("name")) $("name").value = s.browser_name || s.device?.name || "";
   const h = s.health || {};
   $("health-browser").textContent = healthText("health_browser", healthState(h.browser_seen_at, 300000, "seen"), h.browser_seen_at);
   $("health-worker").textContent = healthText("health_worker", healthState(h.service_worker_alive_at, 120000, "alive"), h.service_worker_alive_at);
   $("health-transport").textContent = healthText("health_transport", h.transport?.connected ? "connected" : (h.transport?.last_at ? "disconnected" : "unknown"), h.transport?.last_at);
   $("stop-btn").hidden = !s.running;
-  const handoff = s.owner_handoff;
+  const handoff = Array.isArray(s.owner_handoffs) && popupTabId != null
+    ? ownerHandoffForTab(s.owner_handoffs, popupTabId)
+    : s.owner_handoff;
   $("owner-handoff").hidden = !handoff;
-  if (handoff) $("owner-handoff-title").textContent = `Завершите регистрацию на ${handoff.site || "сайте"}`;
+  if (handoff) {
+    $("owner-handoff-title").textContent = `Завершите регистрацию на ${handoff.site || "сайте"}`;
+    $("owner-handoff-actions").textContent = (handoff.owner_actions || []).join(" · ") || "Проверьте форму и выполните необходимые действия.";
+    $("owner-handoff-filled").textContent = (handoff.filled || []).length ? `Уже заполнено: ${handoff.filled.join(", ")}` : "Поля ещё не заполнены.";
+  }
   if (!handoff) $("owner-handoff-error").hidden = true;
   renderMcpSessions(s.mcp_sessions || (s.mcp ? [s.mcp] : []));
   renderPasswordConfirmations(s.password_confirmations || []);
   renderHandover(s);
   $("reconnect-btn").hidden = !s.paired || s.conn === "connected" || s.conn === "connecting";
   // all sites at once (owner, 20.10.2026: the first task stood until he found the per-site button); hidden once granted
-  if (s.paired && !s.permission) Promise.resolve(ext.permissions.contains({ origins: ALL_SITES })).then((all) => { $("allsites").hidden = !!all; }).catch(() => {});
+  if ((s.paired || s.gloap?.paired) && !s.permission) Promise.resolve(ext.permissions.contains({ origins: ALL_SITES })).then((all) => { $("allsites").hidden = !!all; }).catch(() => {});
   else $("allsites").hidden = true;
   const p = s.permission;
   $("perm").hidden = !p;
-  if (p) $("perm-text").textContent = p.attachment
+  if (!p) { $("perm-error").hidden = true; $("perm-error").textContent = ""; }
+  const mcpPanelLinkRow = $("mcp-panel-link-row");
+  mcpPanelLinkRow.hidden = !p?.mcp;
+  if (p?.mcp) {
+    const deviceId = s.device?.id;
+    $("mcp-panel-link").href = browserPanelUrl(deviceId);
+  }
+  if (p) renderPanelGuidance($("perm-text"), p.attachment
     ? attachmentPermissionText(uiLanguage, p.domains)
-    : `${p.mcp ? "Ваш ИИ хочет открыть страницы по MCP: " : p.task ? `Задание «${p.task}»: ` : ""}нужен доступ к сайтам ${p.domains.join(", ")}.${p.mcp ? " Кнопка запрашивает только эти сайты." : " Разрешите один раз — сразу для всех сайтов и заданий."}`;
+    : `${p.mcp ? "Ваш ИИ хочет открыть страницы по MCP: " : p.task ? `Задание «${p.task}»: ` : ""}нужен доступ к сайтам ${p.domains.join(", ")}. Кнопка запрашивает доступ только к перечисленным сайтам.`, s.device?.id, tr("mcp_panel_link", "Открыть настройки этого браузера в панели"));
+}
+
+function renderPairings(s) {
+  const account = s.device?.account_name || s.device?.name || s.browser_name || "";
+  $("aiw-pairing-title").textContent = account ? tr("pairing_aiw_account", "AI Worker — $account$", [account]) : tr("pairing_aiw", "AI Worker");
+  $("aiw-disconnect-area").hidden = !s.paired;
+  const aiwStatus = !s.paired ? tr("pairing_disconnected", "Не подключено") : s.running
+    ? tr("pairing_working", "Выполняется задание") : s.conn === "connected" ? tr("pairing_connected", "Подключено")
+      : `${tr("pairing_error", "Нет связи")}${s.error ? `: ${s.error}` : ""}`;
+  $("aiw-pairing-status").textContent = aiwStatus;
+
+  const g = s.gloap || {};
+  $("gloap-pairing-title").textContent = g.label ? tr("pairing_gloap_label", "Gloap — ИИ-инспектор $label$", [g.label]) : tr("pairing_gloap", "Gloap — ИИ-инспектор");
+  $("gloap-pair-form").hidden = !!g.paired || !!g.pair_review;
+  $("gloap-pair-form").hidden = true;
+  renderGloapPairReview(g.pair_review);
+  $("gloap-disconnect-area").hidden = !g.paired;
+  $("gloap-pairing-status").textContent = !g.paired ? tr("pairing_disconnected", "Не подключено") : g.busy
+    ? tr("gloap_busy", "Выполняется задание ИИ-инспектора") : g.last_error
+      ? tr("pairing_error", "Нет связи") : tr("pairing_connected", "Подключено");
+  const last = g.last_job;
+  $("gloap-last-job").hidden = !last;
+  $("gloap-last-job").textContent = last ? tr("gloap_last_job", "Последняя задача: $source$ · $kind$ · $status$ · $at$", [
+    last.source || last.job_id || "—", last.kind || "—", last.status || "—", last.at ? new Date(last.at).toLocaleString(uiLanguage) : "—",
+  ]) : "";
+  $("gloap-last-error").hidden = !g.last_error;
+  $("gloap-last-error").textContent = g.last_error ? `${tr("gloap_error_label", "Ошибка Gloap")}: ${g.last_error}` : "";
+  const origins = Array.isArray(g.permission_origins) ? g.permission_origins : [];
+  $("gloap-permission").hidden = true;
+  $("gloap-permission-text").textContent = origins.length ? tr("gloap_permission_text", "Для задания Gloap нужен доступ к сайту: $hosts$", [origins.map((x) => x.replace(/^https?:\/\//, "").replace(/\/\*$/, "")).join(", ")]) : "";
+  const approved = Array.isArray(g.host_policy?.pairing_approved) ? g.host_policy.pairing_approved : [];
+  $("gloap-approved-sites").hidden = !g.paired || !approved.length;
+  $("gloap-approved-sites-heading").textContent = tr("gloap_pair_approved_heading", "Подключённые сайты Gloap");
+  $("gloap-approved-sites-list").textContent = approved.join(", ");
+  const pending = Array.isArray(g.host_policy?.pending) ? g.host_policy.pending : [];
+  const notice = $("gloap-host-notice"), list = $("gloap-host-requests");
+  notice.hidden = !g.paired || !pending.length;
+  $("gloap-host-count").textContent = `${pending.length}`;
+  $("gloap-host-error").textContent = gloapHostActionError;
+  $("gloap-host-error").hidden = !gloapHostActionError;
+  list.replaceChildren();
+  for (const request of pending) {
+    const item = document.createElement("li"), text = document.createElement("p"), row = document.createElement("div");
+    const source = Array.isArray(request.sources) && request.sources.length ? request.sources.join(", ") : "Gloap";
+    text.textContent = tr("gloap_host_request", "Gloap просит доступ к сайту $host$ — источник: $source$", [request.host, source]);
+    row.className = "row";
+    for (const [action, key, fallback, cls] of [["approve", "gloap_host_approve", "Разрешить", "primary"], ["deny", "gloap_host_deny", "Отклонить", "danger"]]) {
+      const button = document.createElement("button"); button.type = "button"; button.className = `btn ${cls}`;
+      button.textContent = tr(key, fallback);
+      button.addEventListener("click", async () => {
+        button.disabled = true; gloapHostActionError = "";
+        const result = await send("gloap_host_decision", { host: request.host, action });
+        if (!result?.ok) gloapHostActionError = result?.message || tr("gloap_host_action_error", "Не удалось сохранить решение.");
+        render(result?.state);
+      });
+      row.append(button);
+    }
+    item.append(text, row); list.append(item);
+  }
+}
+
+function renderGloapPairReview(review) {
+  const box = $("gloap-pair-review"), hosts = $("gloap-pair-review-hosts");
+  box.hidden = !review;
+  hosts.replaceChildren();
+  if (!review) return;
+  const label = review.label || "";
+  const listed = [...(review.allowed_hosts || []), ...(review.denied_hosts || [])];
+  $("gloap-pair-review-text").textContent = listed.length
+    ? tr(label ? "gloap_pair_hosts_intro" : "gloap_pair_hosts_intro_no_label", label ? "Gloap — ИИ-инспектор $label$ будет работать на сайтах:" : "Gloap — ИИ-инспектор будет работать на сайтах:", label ? [label] : undefined)
+    : tr(label ? "gloap_pair_hosts_intro_empty" : "gloap_pair_hosts_intro_empty_no_label", label ? "Gloap — ИИ-инспектор $label$ пока не получил список сайтов." : "Gloap — ИИ-инспектор пока не получил список сайтов.", label ? [label] : undefined);
+  listed.forEach((host, index) => {
+    if (index) hosts.append(document.createTextNode(", "));
+    const item = document.createElement("span");
+    if ((review.denied_hosts || []).includes(host)) {
+      const struck = document.createElement("s"), reason = document.createElement("span");
+      item.className = "denied"; struck.textContent = host;
+      reason.textContent = ` (${tr("gloap_pair_host_denied", "запрещено для Gloap")})`;
+      item.append(struck, reason);
+    } else item.textContent = host;
+    hosts.append(item);
+  });
+  hosts.hidden = listed.length === 0;
+  $("gloap-pair-review-note").textContent = tr("gloap_pair_host_fallback", "Для сайтов вне списка расширение запросит разрешение при первом задании.");
+  $("gloap-pair-review-error").textContent = gloapPairReviewError;
+  $("gloap-pair-review-error").hidden = !gloapPairReviewError;
 }
 
 // AW-54: how long a handed-over tab is the AI's — chosen by the owner here (his default per browser preselected), the time
@@ -115,6 +249,10 @@ function showDurations(d) {
 $("handover-min").addEventListener("change", () => { const c = $("handover-min").value === "custom"; $("handover-custom").hidden = !c; if (c) $("handover-custom").focus(); durationHint(); });
 $("handover-custom").addEventListener("input", durationHint);
 function policyLabel(policy) { return policy === "web_interactive" ? "действия разрешены" : policy === "housekeeping" ? "служебный сеанс" : "только чтение"; }
+function renderActionError(element, message, deviceId) {
+  const text = String(message || "");
+  renderPanelGuidance(element, text, deviceId, tr("mcp_panel_link", "Открыть настройки этого браузера в панели"));
+}
 function sessionLifeText(session) {
   const l = session.life, end = l?.ends_at || session.lease_until;
   if (!end) return "Срок действия не указан";
@@ -143,7 +281,7 @@ function renderMcpSessions(sessions) {
       extend.type = "button"; extend.className = "btn primary"; extend.textContent = "Продлить";
       extend.addEventListener("click", async () => { const err = $("mcp-error"); err.hidden = true; extend.disabled = true;
         const r = await send("mcp_extend", { session_id: session.session_id, minutes: Number(select.value) }); extend.disabled = false;
-        if (!r?.ok) { err.textContent = r?.message || "Не удалось продлить"; err.hidden = false; } render(r?.state); });
+        if (!r?.ok) { renderActionError(err, r?.message || "Не удалось продлить", state?.device?.id); err.hidden = false; } render(r?.state); });
       row.append(select, extend);
     }
     const pause = document.createElement("button"); pause.type = "button"; pause.className = "btn"; pause.textContent = session.paused ? "Продолжить" : "Пауза";
@@ -197,11 +335,14 @@ $("handover-btn").addEventListener("click", () => {
   const minutes = chosenMinutes();
   if ($("handover-min").value === "custom" && !minutes) { err.textContent = `Своё время — от ${limits.min_minutes} до ${limits.max_minutes} минут.`; err.hidden = false; return; }
   const remember = $("handover-default").checked;
-  // no await before this call: it must stay inside the click (a user gesture)
   Promise.resolve(ext.permissions.request({ origins: [`${origin}/*`] })).then(async (granted) => {
     if (!granted) { err.textContent = "Без доступа к этому сайту ИИ не сможет работать в вкладке."; err.hidden = false; return; }
     $("handover-btn").disabled = true;
-    const r = await send("mcp_handover", { tabId: here.id, ...(minutes ? { minutes } : {}) });
+    // Start the durable service-worker request before opening the panel. Opening a side panel
+    // closes the popup in Edge, so waiting here could cancel the only handover request.
+    const r = await handoverThenOpenPanel(() => send("mcp_handover", { tabId: here.id, ...(minutes ? { minutes } : {}) }), () => {
+      Promise.resolve(openPanelForTab(ext, here.id)).catch(() => {});
+    });
     $("handover-btn").disabled = false;
     if (!r?.ok) { err.textContent = r?.message || "Не удалось передать вкладку"; err.hidden = false; }
     else if (r.note) { err.textContent = r.note; err.hidden = false; }
@@ -214,15 +355,76 @@ $("pair-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const code = $("code").value.trim(), err = $("pair-error");
   err.hidden = true;
-  if (!code) { err.textContent = "Введите код из панели"; err.hidden = false; $("code").focus(); return; }
+  const provider = detectPairingProvider(code);
+  if (provider === "invalid") { err.textContent = tr("pair_code_invalid", "Неверный формат кода. Проверьте код подключения."); err.hidden = false; $("code").focus(); return; }
   $("pair-btn").disabled = true; $("pair-btn").textContent = tr("pair_button_connecting", "Подключение…");
-  const r = await send("pair", { code, name: $("name").value });
+  const r = provider === "aiworker" ? await send("pair", { code, name: $("name").value }) : await send("gloap_pair_connect", { code });
   // pairing saved the panel's language: show the popup in it right away
-  if (r?.ok && currentLanguage() !== ((await ext.storage.local.get("ui_lang").catch(() => ({})))?.ui_lang || currentLanguage())) { location.reload(); return; }
+  if (r?.ok && provider === "aiworker" && currentLanguage() !== ((await ext.storage.local.get("ui_lang").catch(() => ({})))?.ui_lang || currentLanguage())) { location.reload(); return; }
   $("pair-btn").disabled = false; $("pair-btn").textContent = tr("pair_manual_button", "Подключить по коду");
-  if (!r?.ok) { err.textContent = r?.message || "Не удалось подключиться"; err.hidden = false; $("code").focus(); return; }
+  if (!r?.ok) { err.textContent = r?.message || tr("pair_code_rejected", "Код не принят. Проверьте его и запросите новый."); err.hidden = false; $("code").focus(); return; }
   $("code").value = "";
   render(r.state);
+});
+
+$("gloap-pair-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const code = $("gloap-code").value.trim(), error = $("gloap-pair-error"), button = $("gloap-pair-btn");
+  error.hidden = true;
+  if (!code) { error.textContent = tr("gloap_code_required", "Введите одноразовый код Gloap."); error.hidden = false; $("gloap-code").focus(); return; }
+  gloapPairReviewError = "";
+  button.disabled = true; button.textContent = tr("gloap_pair_confirming", "Подключение…");
+  const result = await send("gloap_pair_connect", { code });
+  button.disabled = false; button.textContent = tr("gloap_pair_button", "Подключить Gloap");
+  if (!result?.ok) { error.textContent = result?.code === "pairing_code_expired" ? tr("gloap_code_expired", "Код истёк. Запросите новый код в кабинете Gloap.")
+    : result?.message || tr("gloap_pair_error", "Не удалось подключить Gloap."); error.hidden = false; return; }
+  $("gloap-code").value = ""; render(result.state);
+});
+
+$("gloap-pair-confirm").addEventListener("click", async (event) => {
+  const button = event.currentTarget, error = $("gloap-pair-review-error");
+  gloapPairReviewError = ""; error.hidden = true; button.disabled = true; button.textContent = tr("gloap_pair_confirming", "Подключение…");
+  // owner 14.11.2026: one grant for every recruiting site Gloap may use, like the AI Worker connection (not one site at a time)
+  const origins = [...new Set([...(state?.gloap?.pair_review?.allowed_hosts || []).map((host) => `https://${host}/*`), ...ALL_SITES])];
+  if (origins.length) {
+    let granted = false;
+    try { granted = await ext.permissions.request({ origins }); } catch { }
+    if (!granted) {
+      button.disabled = false; button.textContent = tr("gloap_pair_confirm", "Подключить");
+      gloapPairReviewError = tr("gloap_pair_permissions_denied", "Разрешите доступ к перечисленным сайтам в диалоге браузера, чтобы подключить Gloap.");
+      error.textContent = gloapPairReviewError; error.hidden = false;
+      return;
+    }
+  }
+  const result = await send("gloap_pair_confirm");
+  button.disabled = false; button.textContent = tr("gloap_pair_confirm", "Подключить");
+  if (!result?.ok) gloapPairReviewError = result?.message || tr("gloap_pair_error", "Не удалось подключить Gloap.");
+  render(result?.state);
+});
+
+$("gloap-pair-cancel").addEventListener("click", async (event) => {
+  const button = event.currentTarget, error = $("gloap-pair-review-error");
+  gloapPairReviewError = ""; error.hidden = true; button.disabled = true;
+  const result = await send("gloap_pair_cancel");
+  button.disabled = false;
+  if (!result?.ok) gloapPairReviewError = result?.message || tr("gloap_pair_cancel_error", "Не удалось отменить подключение.");
+  render(result?.state);
+});
+
+$("gloap-disconnect").addEventListener("click", async (event) => {
+  const button = event.currentTarget, error = $("gloap-disconnect-error");
+  button.disabled = true; error.hidden = true;
+  const result = await send("gloap_unpair");
+  button.disabled = false;
+  if (!result?.ok) { error.textContent = result?.message || tr("gloap_unpair_error", "Не удалось отключить Gloap."); error.hidden = false; }
+  render(result?.state);
+});
+
+$("gloap-permission-btn").addEventListener("click", () => {
+  const origins = [...new Set([...(state?.gloap?.permission_origins || []), ...ALL_SITES])];
+  Promise.resolve(ext.permissions.request({ origins })).then(async (granted) => {
+    if (granted) render((await send("gloap_permissions")).state);
+  }).catch(() => {});
 });
 
 $("connect-install-btn").addEventListener("click", async () => {
@@ -234,26 +436,37 @@ $("connect-install-btn").addEventListener("click", async () => {
 });
 
 $("perm-btn").addEventListener("click", () => {
-  // MCP requests only the scoped origins named by this operation; task permissions retain the existing all-sites option.
+  const error = $("perm-error"); error.hidden = true; error.textContent = "";
   const requested = state?.permission?.origins || [];
-  const origins = state?.permission?.mcp ? [...new Set(requested)] : [...new Set([...requested, ...ALL_SITES])];
+  const origins = [...new Set(requested)];
+  const showFailure = (outcome) => {
+    error.textContent = permissionRequestFailureMessage(state?.browser_name, outcome);
+    error.hidden = false;
+  };
   // no await before this call: it must stay inside the click (a user gesture)
-  Promise.resolve(ext.permissions.request({ origins })).then(async (granted) => {
+  let request;
+  try { request = ext.permissions.request({ origins }); }
+  catch { showFailure("error"); return; }
+  Promise.resolve(request).then(async (granted) => {
     if (granted) render((await send("permissions")).state);
-  }).catch(() => {});
+    else showFailure("denied");
+  }).catch(() => showFailure("error"));
 });
 
 $("allsites-btn").addEventListener("click", () => {
   // no await before this call: it must stay inside the click (a user gesture); background hears permissions.onAdded
   Promise.resolve(ext.permissions.request({ origins: ALL_SITES })).then(async (granted) => {
-    if (granted) { $("allsites").hidden = true; render((await send("permissions")).state); }
+    if (granted) { $("allsites").hidden = true; const result = await send("permissions"); await send("gloap_permissions"); await send("gloap_clear_denials"); render(result.state); }
   }).catch(() => {});
 });
 
 $("stop-btn").addEventListener("click", async () => { $("stop-btn").disabled = true; const r = await send("stop"); $("stop-btn").disabled = false; render(r.state); });
 async function ownerHandoffAction(action, button) {
   const error = $("owner-handoff-error"); error.hidden = true; button.disabled = true;
-  const r = await send("owner_handoff", { action }); button.disabled = false;
+  const [activeTab] = await ext.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  const handoff = ownerHandoffForTab(state?.owner_handoffs, activeTab?.id);
+  const r = handoff ? await send("owner_handoff", { action, run_id: handoff.run_id, tab_id: activeTab.id }) : { ok: false, message: "Откройте вкладку задания, для которого ожидается подтверждение." };
+  button.disabled = false;
   if (!r?.ok) { error.textContent = r?.message || "Не удалось подтвердить регистрацию"; error.hidden = false; }
   render(r?.state);
 }
@@ -272,6 +485,13 @@ $("forget-yes").addEventListener("click", async () => {
 });
 
 ext.runtime.onMessage.addListener((msg) => { if (msg?.event === "state") render(msg.state); });
-send("status").then((r) => { render(r?.state); if (r?.state && !r.state.paired) $("code").focus(); });
+Promise.resolve(ext.tabs.query({ active: true, currentWindow: true })).then(async ([tab]) => {
+  popupTabId = Number.isInteger(tab?.id) ? tab.id : null;
+  const r = await send("status", popupTabId == null ? {} : { tab_id: popupTabId });
+  render(r?.state); if (r?.state && !r.state.paired) $("code").focus();
+}).catch(() => send("status").then((r) => render(r?.state)));
 // this browser's default duration (panel «Браузеры» or «Запомнить»): the cached one first, then the core's
 send("mcp_settings").then((r) => { if (r?.settings?.default_minutes) showDurations(r.settings); }).catch(() => {});
+
+// Version next to the title (owner 14.11.2026).
+{ const el = document.getElementById("popupVersion"); const api = globalThis.browser ?? globalThis.chrome; if (el && api?.runtime?.getManifest) el.textContent = "v" + api.runtime.getManifest().version; }

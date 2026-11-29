@@ -1,3 +1,7 @@
+import { elementFingerprint, fieldCaption } from "./element-fingerprint.mjs";
+export const elementFingerprintInstaller = `globalThis.__aiwFieldCaption = (${fieldCaption.toString()}); globalThis.__aiwElementFingerprint = (${elementFingerprint.toString()});`;
+export const withElementFingerprint = (args = {}) => args;
+
 // The page logic of a manual MCP browser session (ADR 118, ADR 137), shared by the server's runner
 // (runtime/webhub/src/browser-mcp.mjs, Playwright page.evaluate) and the extension's (extension/src/mcp.mjs,
 // scripting.executeScript in the owner's own browser). The UPPERCASE functions run inside the page: each is self-contained
@@ -217,7 +221,37 @@ export const STRUCTURE = () => {
   };
   const richEditable = (e) => !!e && !e.matches?.("input,textarea") && (e.isContentEditable || (e.hasAttribute("contenteditable") && e.getAttribute("contenteditable") !== "false") || (e.getAttribute("role") || "").toLowerCase() === "textbox"
     || (e.matches?.('.ProseMirror,.ql-editor,.ck-editor__editable,body#tinymce') && e.isContentEditable) || !!editorRoot(e));
-  const editorLabel = (e) => {
+  const fieldCaption = (x) => {
+    if (!x?.matches?.('textarea,select,input:not([type="hidden"])')) return "";
+    const tidy = (value) => `${value || ""}`.replace(/\s+/g, " ").trim().replace(/[\s*:]+$/, "");
+    const useful = (value) => { const text = tidy(value); return text.length >= 2 && text.length <= 100 && !/^\d+\s*\/\s*\d+$/.test(text) ? text : ""; };
+    const labels = [...(x.labels || [])].map((label) => label.innerText || label.textContent || "");
+    if (x.id) for (const label of document.querySelectorAll("label[for]")) if (label.htmlFor === x.id) labels.push(label.innerText || label.textContent || "");
+    const ids = `${x.getAttribute("aria-labelledby") || ""}`.trim();
+    if (ids) for (const id of ids.split(/\s+/)) { const label = document.getElementById(id); if (label) labels.push(label.innerText || label.textContent || ""); }
+    const label = labels.map(useful).find(Boolean); if (label) return label;
+    const file = (x.getAttribute("type") || "").toLowerCase() === "file";
+    if (!file) for (let n = x.parentElement, depth = 0; n && n !== document.body && depth < 8; n = n.parentElement, depth++) {
+      if (!n.matches?.(".v-input,.v-text-field")) continue;
+      const vLabel = [...n.querySelectorAll(".v-label")].find((item) => item.getClientRects().length);
+      const text = vLabel && useful(vLabel.innerText || vLabel.textContent); if (text) return text;
+    }
+    for (let n = x, depth = 0; n && n !== document.body && depth < 8; n = n.parentElement, depth++) {
+      if (file) {
+        const upload = [...n.querySelectorAll('label,button,[role="button"],.v-label,h1,h2,h3,h4,h5,h6,[class*="title"]')]
+          .filter((item) => item.getClientRects().length).map((item) => useful(item.innerText || item.textContent))
+          .find((text) => text && /(?:файл|обложк|добав|загруз|upload|cover)/i.test(text));
+        if (upload) return upload;
+      }
+      for (let p = n.previousElementSibling, k = 0; p && k < 4; p = p.previousElementSibling, k++) {
+        if (p.matches('input,textarea,select') || p.querySelector('input,textarea,select')) continue;
+        const copy = p.cloneNode(true); copy.querySelectorAll('button,[role=button],a,svg,[aria-hidden="true"],.d-none,[hidden]').forEach((node) => node.remove());
+        const text = useful(copy.innerText || copy.textContent); if (text) return text;
+      }
+    }
+    return `${x.id || ""}`.replace(/[-_]+/g, " ").trim().slice(0, 60);
+  };
+  const editorLabel = (e, fieldNumber) => {
     const labelOf = (node) => {
       const labels = [];
       if (node.labels) for (const label of node.labels) labels.push(label.innerText || label.textContent || "");
@@ -237,17 +271,20 @@ export const STRUCTURE = () => {
       }
     }
     names.push(e.getAttribute("placeholder"), e.getAttribute("title"), e.getAttribute("name"));
-    return names.map((x) => `${x || ""}`.replace(/\s+/g, " ").trim()).find(Boolean) || "Editable text field";
+    const direct = names.map((x) => `${x || ""}`.replace(/\s+/g, " ").trim()).find(Boolean);
+    if (direct) return direct;
+    const caption = fieldCaption(e);
+    return caption || `Поле без подписи #${fieldNumber} (${(e.getAttribute("type") || e.tagName.toLowerCase()).toLowerCase()})`;
   };
   const fieldSelector = 'input:not([type="hidden"]):not([type="password"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]),textarea,select,[contenteditable],[role="textbox"],.ProseMirror,.ql-editor,.ck-editor__editable,iframe';
   const fields = [...document.querySelectorAll(fieldSelector)]
     .filter((e) => e.getClientRects().length && (e.tagName !== "IFRAME" || !!editorRoot(e))
       && (richEditable(e) || e.matches('input,textarea,select')))
     .filter((e) => !e.parentElement?.closest('[contenteditable="true"],[role="textbox"]'))
-    .slice(0, 60).map((e) => {
+    .slice(0, 60).map((e, index) => {
       const tag = e.tagName.toLowerCase(), type = (e.getAttribute("type") || "").toLowerCase();
       const role = e.getAttribute("role") || (richEditable(e) ? "textbox" : tag === "select" ? "combobox" : type === "checkbox" ? "checkbox" : type === "radio" ? "radio" : "textbox");
-      return { role, name: editorLabel(e), tag, ...(type ? { type } : {}), editable: true,
+      return { role, name: editorLabel(e, index + 1), tag, ...(type ? { type } : {}), editable: true,
         ...(e.getAttribute("aria-multiline") === "true" ? { multiline: true } : {}) };
     });
   const groups = [];
@@ -442,6 +479,7 @@ export const CARDS = ({ cursor = null, limit = 200, budget_ms = 6000 } = {}) => 
   // LinkedIn posts (search «Posts», feed): one record per activity urn, with its permalink (AW-27)
   const urnOf = (e) => urnInElements([e, ...[...e.querySelectorAll("*")].slice(0, 1000)])
     || (([e, ...e.querySelectorAll("a[href*='/feed/update/']")].map((a) => `${a.href || a.getAttribute("href") || ""}`).map((href) => href.match(URN)?.[0]).find(Boolean)) || "");
+  const onLinkedIn = /(^|\.)linkedin\.com$/i.test(location.hostname);
   const postMarkers = "[data-urn*='urn:li:'], [data-id*='urn:li:'], [data-chameleon-result-urn*='urn:li:'], [data-componentkey], [data-component-key], div.feed-shared-update-v2, a[href*='/feed/update/'], a[href*='/posts/']";
   const canonicalPostHref = (card, only = null) => {
     const links = only ? only.filter((x) => x.matches?.("a[href]")) : [...(card.matches?.("a[href]") ? [card] : []), ...card.querySelectorAll("a[href]")];
@@ -456,14 +494,14 @@ export const CARDS = ({ cursor = null, limit = 200, budget_ms = 6000 } = {}) => 
     }
     return "";
   };
-  const candidates = [...document.querySelectorAll(postMarkers)];
+  const candidates = onLinkedIn ? [...document.querySelectorAll(postMarkers)] : [];
   // a bare post link counts only through its own card: a nested repost's «view» link is never a post of its own (AW-30)
   const posts = candidates.map((e) => e.matches("a[href*='/feed/update/'], a[href*='/posts/']")
     ? e.closest("[role='article'], article, div.feed-shared-update-v2") : e)
     .filter((e, i, all) => e && all.indexOf(e) === i && !e.parentElement?.closest(postMarkers)
       && (e.matches("div.feed-shared-update-v2, article, [role='article']") || !!urnOf(e) || !!canonicalPostHref(e)));
   const hashedPostMarkup = posts.some((e) => e.matches("[data-testid='expandable-text-box']") || e.querySelector("[data-testid='expandable-text-box']"));
-  if (posts.length && !hashedPostMarkup) {
+  if (onLinkedIn && posts.length && !hashedPostMarkup) {
     for (const el of posts) {
       const urn = urnOf(el), permalink = canonicalPostHref(el);
       const author = el.querySelector(".update-components-actor__title, .update-components-actor__name, .entity-result__title-text, .feed-shared-actor__name");
@@ -479,7 +517,6 @@ export const CARDS = ({ cursor = null, limit = 200, budget_ms = 6000 } = {}) => 
     const search = postSearch();
     return { kind: "linkedin_posts", items: out, search, coverage: pageCoverage("linkedin_posts", out.length, search.result_count, search.no_results, "", posts) };
   }
-  const onLinkedIn = /(^|\.)linkedin\.com$/.test(location.hostname);
   const DATE = /^(\d{1,2}\s?(с|сек|мин|ч|д|дн|нед|мес|г|s|m|h|d|w|mo|yr)\.?|вчера|сегодня|только что|щойно|yesterday|today|just now|\d{1,2}\s[а-яa-z]{3,5}\.?(\s\d{4})?)(\s?•.*)?$/i;
   // the 2026 markup (hashed classes, no data-urn): every post has its own text box (data-testid="expandable-text-box"), and
   // a repost nested in a post never lends it its text, author, date or link (AW-30: Ananta's text came with Toptal's link)
@@ -557,19 +594,54 @@ export const CARDS = ({ cursor = null, limit = 200, budget_ms = 6000 } = {}) => 
     return { kind: "linkedin_posts", items: out, search, coverage: pageCoverage("linkedin_posts", 0, search.result_count, search.no_results) };
   }
   if (/(^|\.)linkedin\.com$/.test(location.hostname)) return { kind: "unsupported_layout", items: [] };
+  // a listing built of plain blocks (Facebook search: seven div cards, no li or article, #1441): siblings of one kind, each with a link
+  // of its own and some text; filters, menus and one card split into parts do not pass
+  const repeatedCards = () => {
+    const menu = "nav, header, footer, aside, form, [role='navigation'], [role='menubar'], [role='menu'], [role='tablist'], [role='banner'], [role='complementary'], [aria-hidden='true']";
+    const scopeRoot = document.querySelector("main, [role='main']") || document.body;
+    let best = [], bestScore = 0;
+    for (const parent of [scopeRoot, ...scopeRoot.querySelectorAll("*")]) {
+      if (Date.now() - started > timeBudget) break;
+      if (parent.children.length < 3 || parent.closest(menu)) continue;
+      const kinds = new Map();
+      for (const kid of parent.children) { const kind = `${kid.tagName}|${kid.getAttribute("role") || ""}`; if (!kinds.has(kind)) kinds.set(kind, []); kinds.get(kind).push(kid); }
+      for (const kids of kinds.values()) {
+        const addresses = new Set();
+        const cards = kids.filter((kid) => {
+          const link = [...kid.querySelectorAll("a[href]")].find((node) => /^https?:/.test(node.href) && txt(node)); if (!link) return false;
+          const address = link.href.split(/[?#]/)[0] === location.href.split(/[?#]/)[0] ? link.href : link.href.split("#")[0];
+          if (addresses.has(address) || txt(kid).length < 20 || txt(kid).length <= txt(link).length) return false;
+          addresses.add(address); return true;
+        });
+        const score = cards.length < 3 ? 0 : cards.length * Math.min(300, cards.reduce((sum, kid) => sum + txt(kid).length, 0) / cards.length);
+        if (score > bestScore) { best = cards; bestScore = score; }
+      }
+    }
+    return best;
+  };
   const groups = new Map();
-  for (const li of document.querySelectorAll("li, article")) {
+  for (const li of document.querySelectorAll("li, article, [role='article']")) {
     // a site's menu is never a list of results (AW-29: «Сеть / Вакансии / Сообщения» came back as cards)
     if (li.closest("nav, header, footer, [role='navigation'], [role='menubar'], [role='menu']")) continue;
     const a = li.querySelector("a[href]"); if (!a || !li.parentElement) continue;
     const key = li.parentElement; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(li);
   }
-  const list = [...groups.values()].filter((g) => g.length >= 3).sort((a, b) => b.length - a.length)[0] || [];
-  for (const li of list) { const a = li.querySelector("a[href]"); const time = li.querySelector("time");
+  let list = [...groups.values()].filter((g) => g.length >= 3).sort((a, b) => b.length - a.length)[0] || [];
+  if (!list.length) list = repeatedCards();
+  for (const li of list) { const links = [...li.querySelectorAll("a[href]")]; const a = links.find((link) => txt(link)) || links[0]; const time = li.querySelector("time");
     out.push({ id: "", href: a.href, title: txt(a).slice(0, 200), text: txt(li).slice(0, 400), date: time?.getAttribute("datetime") || txt(time), loaded: !!txt(li) }); }
-  return { kind: "list", items: out };
+  const facebookGroup = /(^|\.)facebook\.com$/i.test(location.hostname) && /^\/groups\/[^/]+(?:\/(?:search|user\/[^/]+))?\/?$/i.test(location.pathname);
+  if (!facebookGroup) return { kind: "list", items: out };
+  const noResults = /no results|no posts found|поиск в этой группе не дал результатов|не найдено публикац|результатов не найдено|ничего не найдено/i.test(document.body?.innerText || "");
+  const coverage = pageCoverage("facebook_group_posts", out.length, null, noResults, "", list);
+  if (!noResults) {
+    coverage.end_of_results = false;
+    if (!coverage.incomplete_reason.includes("feed_end_not_proven")) coverage.incomplete_reason.push("feed_end_not_proven");
+    if (!coverage.continuation) coverage.continuation = { type: "unknown" };
+  }
+  return { kind: "list", items: out, coverage };
 };
-/** «See more» of post texts (LinkedIn read-only): only the expanders of the text, never a reaction, comment or follow button. */
+/** «See more» of post texts (LinkedIn post text): only the expanders of the text, never a reaction, comment or follow button. */
 export const EXPAND = ({ target = "posts" } = {}) => {
   if (target === "job") {
     const selectors = [".jobs-description__content", ".jobs-box__html-content", ".show-more-less-html__markup", "#job-details", "article.jobs-description",
@@ -699,7 +771,7 @@ export function rawCardForId(raw, id, s, hash = shortHash, scope = (url) => scop
   return null;
 }
 
-/** LinkedIn's one read-only permalink recovery flow: the post's own menu, one exact item, clipboard read, Escape. */
+/** LinkedIn's bounded permalink recovery flow: the post's own menu, one exact item, clipboard read, Escape. */
 export const POST_LINK = async ({ element_index, expected_text = "" }) => {
   const visible = (e) => !!e && e.isConnected && e.getClientRects().length > 0;
   const clean = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -762,8 +834,10 @@ export const POST_LINK = async ({ element_index, expected_text = "" }) => {
   return result;
 };
 // The employee's messengers live in this same browser profile: a session must never open them — a second WhatsApp Web tab
-// takes the channel over or shows every chat, and a typed message would skip the dialog engine (review 22.10.2026)
-export const MESSENGER_HOST = /(?:^|\.)(?:whatsapp\.(?:com|net)|telegram\.org|max\.ru|oneme\.ru|imo\.im|viber\.com|kra\.name)$/;
+// takes the channel over or shows every chat, and a typed message would skip the dialog engine. kra.name stays reserved for
+// ordinary/server scopes; only the client extension may opt into it with an explicit owner-action gate (ADR 749).
+// my.telegram.org is the API-app setup page; t.me and messenger hosts remain reserved.
+export const MESSENGER_HOST = /(?:^|\.)(?:whatsapp\.(?:com|net)|t\.me|(?<!my\.)telegram\.org|max\.ru|oneme\.ru|imo\.im|viber\.com|kra\.name)$/;
 const LINKEDIN_POST_WINDOWS = { "past-24h": "past-24h", "past-week": "past-week", "past-month": "past-month" };
 const LINKEDIN_JOB_WINDOWS = { "past-24h": "r86400", "past-week": "r604800", "past-month": "r2592000" };
 const LINKEDIN_JOB_TPR = new Set(Object.values(LINKEDIN_JOB_WINDOWS));
@@ -808,7 +882,8 @@ function filterPillMatches(name, value, expected, pill) {
 }
 export function safeLinkedInUrlReport(raw) {
   let u; try { u = new URL(raw); } catch { return null; }
-  if (u.protocol !== "https:" || u.hostname !== "www.linkedin.com" || u.username || u.password || u.port) return null;
+  const isLinkedInHost = u.hostname === "www.linkedin.com" || /^[a-z]{2}\.linkedin\.com$/i.test(u.hostname);
+  if (u.protocol !== "https:" || !isLinkedInHost || u.username || u.password || u.port) return null;
   if (/^\/my-items\//.test(u.pathname)) {
     if (!/^\/my-items\/saved-jobs\/?$/.test(u.pathname)) return null;
     const cardTypes = u.searchParams.getAll("cardType"), starts = u.searchParams.getAll("start");
@@ -822,11 +897,11 @@ export function safeLinkedInUrlReport(raw) {
     u.hash = "";
     return { url: u.href, search_kind: "applied_jobs", requested_filters: {}, applied_filters: {}, rejected_filters: [], filter_status: {}, filter_evidence: {} };
   }
-  if (!(/^\/jobs(?:\/search\/?$|\/view\/\d+\/?$|\/?$)/.test(u.pathname) || linkedinPostsPath(u.pathname) || linkedinActivityPath(u.pathname)
+  if (!(/^\/jobs(?:\/(?:search|search-results)\/?|\/view\/\d+\/?|\/?)$/.test(u.pathname) || linkedinPostsPath(u.pathname) || linkedinActivityPath(u.pathname)
     || /^\/posts\/[A-Za-z0-9_-]+\/?$/.test(u.pathname) || linkedinPostPath(u.pathname)
     // groups: the group search and a group's own page / «about» — read-only like the rest (owner, 31.10.2026)
     || /^\/search\/results\/groups\/?$/.test(u.pathname) || /^\/groups\/\d{1,20}(?:\/about)?\/?$/.test(u.pathname))) return null;
-  const kind = linkedinJobsSearchPath(u.pathname) ? "jobs" : linkedinPostsPath(u.pathname) ? "posts" : null;
+  const kind = /^\/jobs\/(?:search|search-results)\/?$/.test(u.pathname) ? "jobs" : linkedinPostsPath(u.pathname) ? "posts" : null;
   const requested_filters = {}, applied_filters = {}, rejected_filters = [], filter_status = {}, filter_evidence = {};
   const names = kind === "jobs" ? ["datePosted", "f_TPR", "sortBy", "f_WT"] : kind === "posts" ? ["datePosted", "sortBy"] : ["datePosted", "f_TPR", "sortBy", "f_WT"];
   for (const key of names) {
@@ -874,7 +949,7 @@ export function blockedLinkedInUrlHint(raw) {
   try {
     const u = new URL(raw);
     if (u.hostname === "www.linkedin.com" && /^\/my-items\//.test(u.pathname))
-      return "LinkedIn read-only only supports https://www.linkedin.com/my-items/saved-jobs/?cardType=APPLIED (optional &start=N). Other saved-jobs views and my-items pages are not supported.";
+      return "Для откликов используйте https://www.linkedin.com/my-items/saved-jobs/?cardType=APPLIED (при необходимости добавьте &start=0). Страницы LinkedIn доступны в web_interactive, если linkedin.com указан в allowed_hosts; linkedin_read_only — устаревший псевдоним.";
   } catch { }
   return null;
 }
@@ -916,14 +991,22 @@ export function safePublicUrl(raw) {
 }
 /** An IP literal (the URL parser has already normalised 0x7f.1 and the like to dotted IPv4; IPv6 comes bracketed). */
 export function isIpHost(host) { return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.startsWith("[") || host.includes(":"); }
-export function scopedUrl(raw, policy, hosts = []) {
-  if (policy === "linkedin_read_only") return safeLinkedInUrl(raw);
+export function scopedUrl(raw, policy, hosts = [], { panelSnapshot = false, allowKraName = false, publicKraHome = false } = {}) {
+  if (policy === "linkedin_read_only") { policy = "web_interactive"; hosts = ["linkedin.com"]; }
   if (!["web_read_only", "web_interactive"].includes(policy)) return null;
   const url = safePublicUrl(raw);
   if (!url) return null;
-  const host = new URL(url).hostname.toLowerCase();
-  if (host === "linkedin.com" || host.endsWith(".linkedin.com") || MESSENGER_HOST.test(host)) return null;
-  return hosts.some((allowed) => host === allowed || host.endsWith(`.${allowed}`)) ? url : null;
+  const parsed = new URL(url), host = parsed.hostname.toLowerCase();
+  const inScope = hosts.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+  const ownPanelHost = (panelSnapshot === true || allowKraName === true) && inScope && /(?:^|\.)kra\.name$/.test(host);
+  // The server-browser exception is a single static landing document. Its runtime also disables JS and
+  // separately filters every subresource; do not turn this into a generic kra.name or path-prefix grant.
+  const publicHome = publicKraHome === true && policy === "web_read_only" && hosts.length === 1
+    && `${hosts[0]}`.toLowerCase() === "kra.name" && host === "kra.name"
+    && parsed.protocol === "https:" && parsed.pathname === "/" && parsed.search === "" && parsed.hash === "";
+  if (publicKraHome === true) return publicHome ? url : null;
+  if (MESSENGER_HOST.test(host) && !ownPanelHost) return null;
+  return inScope ? url : null;
 }
 export function searchUrlReport(kind, query, location = "", filters = {}) {
   if (!["jobs", "posts"].includes(kind) || typeof query !== "string" || !query.trim() || query.length > 200 || typeof location !== "string" || location.length > 120) return null;
@@ -1059,9 +1142,33 @@ export const WAIT_COMBO_OPTIONS = async ({ selector = "", index = 0, timeout_ms 
  * only = "fields": just the form fields that hold something (read's «fields»).
  */
 export const SNAPSHOT_RAW = (only) => {
+  const fingerprintElement = globalThis.__aiwElementFingerprint;
+  if (typeof fingerprintElement !== "function") return { error: "shared element fingerprint is not installed", code: "fingerprint_unavailable" };
+  const expandMenus = only?.expand === true;
+  const onlyFields = only === "fields" || only?.fields === true;
+  const requestedOffset = Number.isFinite(Number(only?.offset)) ? Math.max(0, Math.floor(Number(only.offset))) : 0;
+  const requestedLimit = Number.isFinite(Number(only?.limit)) ? Math.max(1, Math.min(500, Math.floor(Number(only.limit)))) : 100;
+  const returnAll = only?.all === true;
+  if (only && typeof only === "object") only = null;
   const visible = (e) => e.getClientRects().length > 0;
+  const visuallyHidden = (e) => {
+    for (let node = e; node; node = node.parentElement) {
+      let style = null; try { style = getComputedStyle(node); } catch { }
+      if (node.hidden || node.getAttribute("aria-hidden") === "true" || style?.display === "none" || style?.visibility === "hidden"
+        || (style?.opacity !== "" && Number(style.opacity) === 0)) return true;
+    }
+    return false;
+  };
   const clean = (s, n = 200) => `${s || ""}`.replace(/\s+/g, " ").trim().slice(0, n);
-  const explicitName = (e) => clean(e.getAttribute("aria-label") || e.getAttribute("title") || e.getAttribute("data-tooltip") || e.getAttribute("data-original-title") || e.getAttribute("placeholder") || e.labels?.[0]?.innerText || "");
+  const explicitName = (e) => {
+    const dataLabel = [...(e.attributes || [])].find((attribute) => /^data-/i.test(attribute.name) && /(?:label|name|title|tooltip|avatar|icon)/i.test(attribute.name))?.value;
+    const labelledBy = clean(e.getAttribute("aria-labelledby"));
+    const related = labelledBy ? labelledBy.split(/\s+/).map((id) => document.getElementById(id)?.innerText || document.getElementById(id)?.textContent || "").join(" ") : "";
+    const type = (e.getAttribute("type") || "").toLowerCase();
+    const buttonValue = e.tagName === "INPUT" && ["button", "submit", "reset", "image"].includes(type) ? e.value || e.getAttribute("value") || e.alt : "";
+    return clean(e.getAttribute("aria-label") || related || e.getAttribute("title") || e.getAttribute("alt") || dataLabel || e.getAttribute("data-tooltip")
+      || e.getAttribute("data-original-title") || e.getAttribute("data-bs-original-title") || e.placeholder || e.labels?.[0]?.innerText || buttonValue || "");
+  };
   const editorRoot = (frame) => {
     if (frame?.tagName !== "IFRAME") return null;
     try {
@@ -1100,10 +1207,35 @@ export const SNAPSHOT_RAW = (only) => {
     return direct.map((x) => clean(x)).find(Boolean) || "";
   };
   const nameOf = (e) => explicitName(e) || clean(e.innerText || e.textContent);
-  const ctrlName = (e) => (richEditable(e) ? editorName(e) : "") || nameOf(e) || (e.getAttribute("name") || "").trim().slice(0, 200);
-  const secretOf = (e) => (e.getAttribute("type") || "").toLowerCase() === "password" || /(?:^|\s)(?:cc-[a-z-]+|one-time-code|current-password|new-password)(?:\s|$)/i.test(e.getAttribute("autocomplete") || "");
-  const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8, "0"); };
-  const dangerRE = /(?:^|[^\p{L}\p{N}])(?:send|delete|archive|spam|move|label|reply|forward|discard|unsubscribe|trash|отправить|послать|удалить|архив(?:ировать)?|спам|переместить|ярлык|метка|ответить|переслать|отбросить|отписаться|пометить|надіслати|відправити|видалити|архів(?:увати)?|спам|перемістити|мітка|ярлик|відповісти|переслати|відхилити|відписатися|позначити)(?=$|[^\p{L}\p{N}])|(?:mark[\s-]+as[\s-]+(?:read|unread|spam)|пометить\s+как\s+(?:прочитанное|непрочитанное|спам)|позначити\s+як\s+(?:прочитане|непрочитане|спам))/iu;
+  const isButtonLike = (e) => e?.matches?.('button,input[type="button"],input[type="submit"],input[type="reset"],input[type="image"],[role="button"]') || false;
+  const isFormButton = (e) => isButtonLike(e) && !!(e.form || e.closest?.("form"));
+  const submitsForm = (e) => {
+    if (!(e.form || e.closest?.("form"))) return false;
+    const tag = e.tagName.toLowerCase(), type = (e.getAttribute("type") || "").toLowerCase();
+    return (tag === "input" && ["submit", "image"].includes(type)) || (tag === "button" && e.type === "submit");
+  };
+  const buttonFallbackName = (e) => {
+    const tag = e.tagName.toLowerCase(), type = (e.getAttribute("type") || "").toLowerCase();
+    if (tag === "input" && ["button", "submit", "reset", "image"].includes(type))
+      return clean(e.value || e.getAttribute("value") || e.getAttribute("name") || e.id || "Button", 160);
+    return clean(e.getAttribute("aria-label") || e.getAttribute("title") || e.getAttribute("name") || e.id || "Button", 160);
+  };
+  const ctrlName = (e) => {
+    const tag = e.tagName.toLowerCase(), type = (e.getAttribute("type") || "").toLowerCase();
+    const valueLabel = tag === "input" && ["button", "submit", "reset", "image"].includes(type) ? (e.value || e.getAttribute("value") || "") : "";
+    const direct = (richEditable(e) ? editorName(e) : "") || explicitName(e) || clean(valueLabel) || nameOf(e) || fieldCaption(e) || (e.getAttribute("name") || "").trim().slice(0, 200);
+    if (direct) return direct;
+    const owner = e.closest?.('a[href],button,[role="button"],[data-toggle="dropdown"],[data-bs-toggle],.dropdown-toggle');
+    const nearby = owner && owner !== e ? clean(owner.innerText || owner.textContent, 200) : "";
+    if (nearby) return nearby;
+    const alt = e.querySelector?.("img[alt],svg[aria-label],i[title]");
+    return explicitName(alt || e) || "";
+  };
+  // a radio / checkbox / button holds no secret value: «User access token» as a radio label is a choice, not a token (20.11.2026)
+  const secretOf = (e) => !["radio", "checkbox", "button", "submit", "reset"].includes((e.getAttribute("type") || "").toLowerCase()) && ((e.getAttribute("type") || "").toLowerCase() === "password"
+    || /(?:^|\s)(?:cc-[a-z-]+|one-time-code|current-password|new-password)(?:\s|$)/i.test(e.getAttribute("autocomplete") || "")
+    || /(?:app[\s_-]*secret|client[\s_-]*secret|api[\s_-]*key|access[\s_-]*token|secret[\s_-]*(?:key|token)?)/i.test(`${ctrlName(e)} ${e.getAttribute("name") || ""} ${e.id || ""}`));
+  const dangerRE = /(?:^|[^\p{L}\p{N}])(?:send|delete|save|publish|archive|spam|move|label|reply|forward|discard|unsubscribe|trash|отправить|послать|удалить|сохранить|опубликовать|архив(?:ировать)?|спам|переместить|ярлык|метка|ответить|переслать|отбросить|отписаться|пометить|надіслати|відправити|видалити|зберегти|опублікувати|архів(?:увати)?|спам|перемістити|мітка|ярлик|відповісти|переслати|відхилити|відписатися|позначити)(?=$|[^\p{L}\p{N}])|(?:mark[\s-]+as[\s-]+(?:read|unread|spam)|пометить\s+как\s+(?:прочитанное|непрочитанное|спам)|позначити\s+як\s+(?:прочитане|непрочитане|спам))/iu;
   const roleOf = (e) => (e.getAttribute("role") || (richEditable(e) ? "textbox" : "")).toLowerCase();
   const fieldLimits = (e, value) => ({ maxlength: e.maxLength >= 0 ? e.maxLength : null, minlength: e.minLength > 0 ? e.minLength : null,
     required: !!e.required, aria_required: (e.getAttribute("aria-required") || "").toLowerCase() === "true", value_length: value.length });
@@ -1118,7 +1250,7 @@ export const SNAPSHOT_RAW = (only) => {
     if (datalist) return { ...item, datalist: true, list_id: input.getAttribute("list") || "" };
     const element_index = all.indexOf(option), role = roleOf(option) || "option", tag = option.tagName.toLowerCase(), type = (option.getAttribute("type") || "").toLowerCase();
     return { ...item, element_index, tag, type, role, name: label, kind: "action", danger: false,
-      fingerprint: { role, name: label, path_hash: pathHash(option, label) } };
+      fingerprint: fingerprintElement(option, label) };
   };
   const comboWrapper = (input) => {
     const wrapperRE = /(?:select2|choices|react[-_]?select|tom[-_]?select|chosen|autocomplete|combobox)/i;
@@ -1248,40 +1380,15 @@ export const SNAPSHOT_RAW = (only) => {
       const name = explicitName(toggleElement) || clean(toggleElement.innerText || toggleElement.textContent, 120) || `Open ${ctrlName(input)} options`;
       const role = roleOf(toggleElement) || (toggleElement.tagName.toLowerCase() === "button" ? "button" : "combobox_toggle");
       return { element_index: all.indexOf(toggleElement), selector: "*", tag: toggleElement.tagName.toLowerCase(), type: (toggleElement.getAttribute("type") || "").toLowerCase(), role,
-        name, kind: "combobox_toggle", fingerprint: { role, name, path_hash: pathHash(toggleElement, name) } };
+        name, kind: "combobox_toggle", fingerprint: fingerprintElement(toggleElement, name) };
     })() : null;
     const selectedOption = selected ? { label: selected.label, value: selected.value, ...(selected.id ? { id: selected.id } : {}) } : null;
     return { element_index: all.indexOf(input), expanded, controls_id: controlsId || null, active_descendant: input.getAttribute("aria-activedescendant") || toggleElement?.getAttribute("aria-activedescendant") || null,
       ...(toggle ? { toggle } : {}), options, selected_option: selectedOption, ...(note ? { note } : {}), ...(own ? { shown_text: shown } : {}) };
   };
   const rowSelector = '[role="row"],[role="listitem"],tr,li,article,[role="article"],[data-thread-id],[data-message-id],.zA';
-  const pathHash = (e, name) => {
-    const root = e.matches(rowSelector) ? e : e.closest(rowSelector) || e.parentElement || e;
-    const bits = []; let n = e, depth = 0;
-    while (n && n !== document.body && depth++ < 8) {
-      const stable = [n.id, n.getAttribute("role"), n.getAttribute("data-testid"), n.getAttribute("data-thread-id"), n.getAttribute("data-message-id"), n.getAttribute("data-legacy-thread-id"), n.getAttribute("data-legacy-message-id"), n.getAttribute("href")].filter(Boolean).join("|");
-      bits.push(`${n.tagName.toLowerCase()}:${[...n.classList].slice(0, 2).join(".")}:${stable}`);
-      if (n === root) break; n = n.parentElement;
-    }
-    const copy = root?.cloneNode?.(true);
-    copy?.querySelectorAll?.('[contenteditable],[role="textbox"],.ProseMirror,.ql-editor,.ck-editor__editable,iframe').forEach((x) => x.remove());
-    const rowText = clean(copy?.innerText || copy?.textContent, 500);
-    const hrefs = [...(root?.querySelectorAll?.("a[href]") || [])].slice(0, 8).map((a) => a.href).join("|");
-    return hash(`${bits.reverse().join("/")}::${rowText}::${hrefs}::${name}`);
-  };
-  // a form field with no label, aria-label, placeholder or name is named by the caption just before it in its form group
-  // («Message *» above Freelancermap's bare <textarea id="cover-letter">), then by its id: an unnamed field was dropped (AW-195)
-  const fieldCaption = (x) => {
-    if (!x?.matches?.('textarea,select,input:not([type="hidden"])')) return "";
-    for (let n = x, depth = 0; n && n !== document.body && depth < 4; n = n.parentElement, depth++)
-      for (let p = n.previousElementSibling, k = 0; p && k < 3; p = p.previousElementSibling, k++) {
-        if (p.matches('input,textarea,select') || p.querySelector('input,textarea,select')) continue;
-        const c = p.cloneNode(true); c.querySelectorAll('button,[role=button],a,svg,[aria-hidden="true"],.d-none,[hidden]').forEach((y) => y.remove());
-        const t = `${c.textContent || ""}`.replace(/\s+/g, " ").replace(/[\s*:]+$/, "").trim();
-        if (t.length >= 2 && t.length <= 60) return t;
-      }
-    return `${x.id || ""}`.replace(/[-_]+/g, " ").trim().slice(0, 60);
-  };
+  const fieldCaption = globalThis.__aiwFieldCaption;
+  if (typeof fieldCaption !== "function") return { error: "shared field caption is not installed", code: "fingerprint_unavailable" };
   const descriptor = (e, element_index, pointer = false) => {
     const role = roleOf(e), tag = e.tagName.toLowerCase(), type = (e.getAttribute("type") || "").toLowerCase();
     const gmailRow = /(^|\.)mail\.google\.com$/i.test(location.hostname) && e.classList.contains("zA");
@@ -1291,19 +1398,28 @@ export const SNAPSHOT_RAW = (only) => {
       const copy = e.cloneNode(true); copy.querySelectorAll("button,[role=button],[role=menuitem],svg,[aria-hidden=true]").forEach((x) => x.remove());
       name = clean(copy.innerText || copy.textContent, 160);
     }
-    name ||= clean(e.innerText || e.textContent, 160) || (e.getAttribute("name") || "").trim().slice(0, 160) || fieldCaption(e);
-    if (!name || name.length < 2) return null;
-    const detail = [e.getAttribute("aria-label"), e.getAttribute("title"), e.getAttribute("data-tooltip"), e.getAttribute("data-original-title"), name].filter(Boolean).join(" ");
-    const danger = dangerRE.test(detail);
+    const inputValue = tag === "input" && ["button", "submit", "reset", "image"].includes(type) ? clean(e.value || e.getAttribute("value"), 160) : "";
+    name ||= inputValue || clean(e.innerText || e.textContent, 160) || fieldCaption(e) || (e.getAttribute("name") || "").trim().slice(0, 160);
+    if (!name && tag === "a" && e.hasAttribute("href")) name = "Link";
+    name ||= ctrlName(e);
+    if (!name && isFormButton(e)) name = buttonFallbackName(e);
+    name ||= `Элемент без подписи (${type || role || tag || "control"} #${element_index})`;
+    const detail = [e.getAttribute("aria-label"), e.getAttribute("title"), e.getAttribute("data-tooltip"), e.getAttribute("data-original-title"), rowLevel ? "" : name].filter(Boolean).join(" ");
+    const danger = dangerRE.test(detail) || submitsForm(e);
     let url = "";
-    if (tag === "a" && e.href) {
-      try { const parsed = new URL(e.href, location.href); if (parsed.protocol === "http:" || parsed.protocol === "https:") url = parsed.href; } catch { }
+    if (tag === "a" && e.hasAttribute("href")) {
+      try { const parsed = new URL(e.getAttribute("href"), document.URL); if (parsed.protocol === "http:" || parsed.protocol === "https:") url = parsed.href; } catch { }
     }
     const expanded = e.getAttribute("aria-expanded");
-    const clickContainer = !/^(button|input|textarea|select)$/.test(tag) && (e.hasAttribute("onclick") || e.hasAttribute("jsaction") || pointer);
-    const open = !!url || /^(row|listitem|link|tab|treeitem|gridcell)$/.test(role) || expanded === "false" || tag === "tr" || tag === "li" || gmailRow || clickContainer;
-    const fingerprint = { role: role || (tag === "a" ? "link" : tag), name, path_hash: pathHash(e, name) };
-    return { element_index, selector: "*", tag, type, role, name, url, kind: open && !danger ? "navigation_open" : "action", danger,
+    const clickContainer = !/^(button|input|textarea|select)$/.test(tag) && (e.hasAttribute("onclick") || e.hasAttribute("jsaction"));
+    const open = !!url || /^(row|listitem|link|tab|treeitem|gridcell)$/.test(role)
+      || tag === "tr" || tag === "li" || gmailRow || clickContainer;
+    const fingerprintData = fingerprintElement(e, name);
+    const fingerprint = { ...fingerprintData, role: role || (tag === "a" ? "link" : tag), name };
+    const buttonLike = tag === "button" || (tag === "input" && ["button", "submit", "reset", "image"].includes(type));
+    return { element_index, selector: "*", tag, type, role: role || (tag === "a" ? "link" : (buttonLike ? "button" : tag)), name, url, kind: open && !danger ? "navigation_open" : "action", danger,
+      ...(visuallyHidden(e) ? { hidden: true, hidden_by: "visual_style" } : {}),
+      ...(e.closest?.("form") ? { in_form: true } : {}), ...(e.closest?.("form") && (type === "submit" || type === "image" || (tag === "button" && (!type || type === "submit"))) ? { form_submit: true } : {}),
       ...(richEditable(e) ? { editable_text: true } : {}), fingerprint };
   };
   const stateOf = (e) => {
@@ -1311,6 +1427,7 @@ export const SNAPSHOT_RAW = (only) => {
     if (secretOf(e)) return { secret: true, filled: !!e.value };
     if (tag === "input" && (type === "checkbox" || type === "radio")) return { checked: !!e.checked };
     if (tag === "select") { const o = e.selectedOptions?.[0]; return { value: (e.multiple ? [...e.selectedOptions].map((x) => x.value).join(", ") : e.value || "").slice(0, 500), selected: (o?.label || o?.text || "").trim().slice(0, 200) }; }
+    if (tag === "input" && type === "file") return {};
     if (tag === "input" || tag === "textarea") {
       if (["button", "submit", "reset", "image"].includes(type)) return {};
       const value = `${e.value || ""}`;
@@ -1329,135 +1446,181 @@ export const SNAPSHOT_RAW = (only) => {
       ...(e.hasAttribute("aria-multiline") ? { aria_multiline: e.getAttribute("aria-multiline") === "true" } : {}) };
     return {};
   };
-  const controlSelector = 'button,input,textarea,select,iframe,[role=button],[role=textbox],[role=combobox],[contenteditable],.ProseMirror,.ql-editor,.ck-editor__editable';
+  const controlSelector = 'button,input,textarea,select,iframe,[role=button],[role=link],[role=menuitem],[role=textbox],[role=combobox],[role=option],[contenteditable],.ProseMirror,.ql-editor,.ck-editor__editable,[data-toggle="dropdown"],[data-bs-toggle],[aria-haspopup],[aria-expanded],.dropdown-toggle,[onclick],[jsaction],[tabindex]';
   const all = [...document.querySelectorAll("*")];
-  const controls = () => [...document.querySelectorAll(controlSelector)]
-    .map((e, index) => ({ e, index })).filter(({ e }) => visible(e) && (e.tagName !== "IFRAME" || !!editorRoot(e))
-      && !e.parentElement?.closest('[contenteditable="true"],[role="textbox"]') && !/^(?:hidden|file)$/.test((e.getAttribute("type") || "").toLowerCase()))
-    .slice(0, 200).map(({ e, index }) => ({ index, selector: controlSelector, element_index: all.indexOf(e), tag: e.tagName.toLowerCase(), type: (e.getAttribute("type") || "").toLowerCase(),
-      role: roleOf(e), name: ctrlName(e), fingerprint: { role: roleOf(e) || e.tagName.toLowerCase(), name: ctrlName(e), path_hash: pathHash(e, ctrlName(e)) },
-      ...(() => { const target = descriptor(e, all.indexOf(e)); return { kind: target?.kind || "action", danger: !!target?.danger }; })(), ...stateOf(e) }));
-  if (only === "fields") return { fields: controls().filter((c) => c.filled || c.checked || c.combobox?.selected_option || (c.value && c.tag !== "button")).slice(0, 50)
-    .map((c) => ({ name: c.name, type: c.type || c.tag, ...(c.secret ? { secret: true, filled: true } : "checked" in c ? { checked: c.checked } : {
-      value: c.value, ...(c.selected ? { selected: c.selected } : {}), ...Object.fromEntries(["maxlength", "minlength", "required", "aria_required", "value_length", "autocomplete", "autocomplete_attr"].filter((k) => k in c).map((k) => [k, c[k]])) }) })) };
+  let controlsTruncated = false, controlsLimit = 200;
+  const controls = () => {
+    const candidates = [...document.querySelectorAll(controlSelector)]
+      .map((e, index) => ({ e, index })).filter(({ e }) => (visible(e) || ((e.getAttribute("type") || "").toLowerCase() === "file" && !!fieldCaption(e))) && (e.tagName !== "IFRAME" || !!editorRoot(e))
+        && !e.parentElement?.closest('[contenteditable="true"],[role="textbox"]') && (e.getAttribute("type") || "").toLowerCase() !== "hidden")
+      .map(({ e, index }) => ({ e, index, target: descriptor(e, all.indexOf(e)), form_button: isFormButton(e) }));
+    const priority = candidates.filter(({ form_button, target }) => form_button || target?.danger);
+    const ordered = [...priority, ...candidates.filter(({ form_button, target }) => !form_button && !target?.danger)];
+    controlsLimit = Math.max(200, priority.length);
+    controlsTruncated = ordered.length > controlsLimit;
+    return ordered.slice(0, controlsLimit).map(({ e, index, target, form_button }) => ({ index, selector: controlSelector, element_index: all.indexOf(e), tag: e.tagName.toLowerCase(), type: (e.getAttribute("type") || "").toLowerCase(),
+      role: roleOf(e), name: ctrlName(e) || (form_button ? buttonFallbackName(e) : ""), fingerprint: fingerprintElement(e, ctrlName(e) || (form_button ? buttonFallbackName(e) : "")),
+      form_button, kind: target?.kind || "action", danger: !!target?.danger, ...stateOf(e) }));
+  };
+  if (onlyFields) {
+    const fields = controls().filter((c) => c.filled || c.checked || c.combobox?.selected_option || (c.value && c.tag !== "button")).slice(0, 50)
+      .map((c) => ({ name: c.name, type: c.type || c.tag, ...(c.secret ? { secret: true, filled: true } : "checked" in c ? { checked: c.checked } : {
+        value: c.value, ...(c.selected ? { selected: c.selected } : {}), ...Object.fromEntries(["maxlength", "minlength", "required", "aria_required", "value_length", "autocomplete", "autocomplete_attr"].filter((k) => k in c).map((k) => [k, c[k]])) }) }));
+    return { fields, ...(controlsTruncated ? { truncated: { controls: { limit: controlsLimit, reason: "shared snapshot control cap" } } } : {}) };
+  }
   const comboToggleByIndex = new Map();
   for (const input of document.querySelectorAll('input:not([type="hidden"]):not([type="password"]),[role="combobox"]:not(input)')) {
-    if (!visible(input)) continue;
     const combo = comboboxOf(input);
     if (combo?.toggle) comboToggleByIndex.set(combo.toggle.element_index, combo.toggle);
   }
-  const candidates = [];
-  for (let element_index = 0; element_index < all.length && element_index < 10000 && candidates.length < 400; element_index++) {
-    const e = all[element_index];
-    if (!visible(e) || /^(?:hidden|file)$/.test((e.getAttribute("type") || "").toLowerCase()) || secretOf(e)) continue;
+  const priorityCandidates = [], candidates = [], priorityNodes = new Set();
+  let targetCandidateTruncated = false, targetScanTruncated = all.length > 10000;
+  const makeCandidate = (e, element_index) => {
+    if (!visible(e) || /^(?:hidden|file)$/.test((e.getAttribute("type") || "").toLowerCase()) || secretOf(e)) return null;
     const role = roleOf(e), tag = e.tagName.toLowerCase(), clickableRole = /^(row|option|listitem|link|button|tab|menuitem|treeitem|gridcell)$/.test(role);
     let pointer = false; try { pointer = getComputedStyle(e).cursor === "pointer"; } catch { }
     /* a span inside a link or button only inherits its hand cursor: the outer element is the target — the inner copies filled the 120 places
        before a form at the end of the page (Freelancehunt bid form, 24.10.2026) */
     if (pointer && !/^(a|button|input|textarea|select|label)$/.test(tag) && !role && e.tabIndex < 0 && !e.hasAttribute("onclick") && !e.hasAttribute("jsaction")) {
       let inherits = false; try { inherits = !!e.parentElement && getComputedStyle(e.parentElement).cursor === "pointer"; } catch { }
-      if (inherits) continue;
+      if (inherits) return null;
     }
-    const actionable = (tag === "a" && e.hasAttribute("href")) || /^(button|input|textarea|select)$/.test(tag) || clickableRole || richEditable(e)
-      || e.tabIndex >= 0 || e.hasAttribute("onclick") || e.hasAttribute("jsaction") || pointer || e.getAttribute("aria-expanded") === "false";
-    if (!actionable) continue;
+    const iconOnly = /^(img|svg|i)$/i.test(tag) || !!e.querySelector?.("img,svg,i,[class*='icon']");
+    const dropdown = e.matches?.('[data-toggle="dropdown"],[data-bs-toggle],.dropdown-toggle,[aria-haspopup],[aria-expanded]');
+    const actionable = (tag === "a" && (e.hasAttribute("href") || e.hasAttribute("onclick") || e.hasAttribute("jsaction"))) || /^(button|input|textarea|select)$/.test(tag) || clickableRole || richEditable(e)
+      || e.tabIndex >= 0 || e.hasAttribute("onclick") || e.hasAttribute("jsaction") || pointer || !!dropdown
+      || (iconOnly && (!!e.closest?.('a[href],button,[role="button"],[data-toggle="dropdown"],[data-bs-toggle],.dropdown-toggle') || pointer || e.hasAttribute("onclick") || e.hasAttribute("jsaction")));
+    if (!actionable) return null;
     const d = descriptor(e, element_index, pointer);
-    if (d && comboToggleByIndex.has(element_index)) d.kind = "combobox_toggle";
-    if (d) candidates.push({ e, ...d, row_level: /^(row|listitem|link|tab|treeitem|gridcell)$/.test(role) || tag === "tr" || tag === "li" || (/^mail\.google\.com$/i.test(location.hostname) && e.classList.contains("zA")) });
+    if (!d) return null;
+    if (!d.url && !clickableRole && !e.matches?.('button,input,textarea,select,[role="button"],[role="menuitem"]')
+      && !e.hasAttribute("onclick") && !e.hasAttribute("jsaction") && !pointer && !dropdown) d.kind = "action";
+    if (comboToggleByIndex.has(element_index)) d.kind = "combobox_toggle";
+    const form_button = isFormButton(e);
+    return { e, ...d, form_button, row_level: /^(row|listitem|link|tab|treeitem|gridcell)$/.test(role) || tag === "tr" || tag === "li" || (/^mail\.google\.com$/i.test(location.hostname) && e.classList.contains("zA")) };
+  };
+  // Form buttons and dangerous buttons are collected independently of the generic DOM scan cap.
+  // This keeps a long form's bottom submit control, and its sticky duplicate, addressable.
+  for (const e of document.querySelectorAll('button,input[type="button"],input[type="submit"],input[type="reset"],input[type="image"],[role="button"]')) {
+    const element_index = all.indexOf(e), candidate = makeCandidate(e, element_index);
+    if (!candidate || (!candidate.form_button && !candidate.danger)) continue;
+    priorityCandidates.push(candidate); priorityNodes.add(e);
+  }
+  for (let element_index = 0; element_index < all.length && element_index < 10000; element_index++) {
+    const e = all[element_index];
+    if (priorityNodes.has(e)) continue;
+    const candidate = makeCandidate(e, element_index);
+    if (!candidate) continue;
+    if (candidate.form_button || candidate.danger) { priorityCandidates.push(candidate); priorityNodes.add(e); }
+    else if (candidates.length < 400) candidates.push(candidate);
+    else targetCandidateTruncated = true;
   }
   const targets = [];
-  /* form fields and comboboxes first, then the rest in page order: a long page never pushes its form out of the snapshot */
+  /* Form buttons and dangerous controls precede other form fields, then the rest in page order. */
   const formish = (c) => /^(input|textarea|select)$/.test(c.tag) || c.role === "combobox" || c.role === "option" || c.kind === "combobox_toggle" || richEditable(c.e) || !!c.e.closest("form,[role=dialog]");
-  candidates.sort((a, b) => (formish(b) ? 1 : 0) - (formish(a) ? 1 : 0));
-  for (const candidate of candidates) {
-    const outer = targets.find((x) => x.row_level && x.e.contains(candidate.e));
-    if (outer && !candidate.danger) continue;
-    if (candidate.row_level && targets.some((x) => x.row_level && x.e.contains(candidate.e))) continue;
+  const orderedCandidates = [...priorityCandidates, ...candidates];
+  orderedCandidates.sort((a, b) => ((b.form_button || b.danger) ? 1 : 0) - ((a.form_button || a.danger) ? 1 : 0) || (formish(b) ? 1 : 0) - (formish(a) ? 1 : 0));
+  const priorityCount = priorityCandidates.length, targetLimit = Math.max(160, priorityCount);
+  let targetLimitTruncated = false;
+  const rowTargets = new Set();
+  for (const candidate of orderedCandidates) {
+    if (targets.length >= targetLimit && !candidate.form_button && !candidate.danger) { targetLimitTruncated = true; continue; }
+    let outerRow = null;
+    for (let parent = candidate.e.parentElement; parent; parent = parent.parentElement) if (rowTargets.has(parent)) { outerRow = parent; break; }
+    const independentControl = candidate.e.matches?.('a[href],a[onclick],button,input,textarea,select,[role="button"],[role="link"],[role="menuitem"],[role="option"],[role="textbox"],[role="combobox"],[contenteditable],[tabindex],[onclick],[jsaction]');
+    if (outerRow && !candidate.danger && !candidate.form_button && !independentControl) continue;
+    if (candidate.row_level && outerRow) continue;
     targets.push(candidate);
-    if (targets.length >= 160) break;
+    if (candidate.row_level) rowTargets.add(candidate.e);
   }
-  const publicTargets = targets.map(({ e, row_level, ...target }) => target);
+  if (expandMenus) {
+    const menuSelector = '.dropdown-menu,[role="menu"],[class*="menu"]';
+    const menus = [...document.querySelectorAll(menuSelector)];
+    const toggles = [...document.querySelectorAll('button,[role="button"],[data-toggle="dropdown"],[data-bs-toggle],.dropdown-toggle,[aria-haspopup],[aria-expanded]')]
+      .map((e) => ({ e, name: ctrlName(e) }));
+    for (const toggle of toggles) {
+      let menu = toggle.e.closest(".dropdown")?.querySelector(menuSelector)
+        || (toggle.e.getAttribute("aria-controls") && document.getElementById(toggle.e.getAttribute("aria-controls")))
+        || toggle.e.parentElement?.querySelector(menuSelector);
+      if (!menu && toggle.e.getAttribute("aria-expanded") === "true") {
+        // SendPulse sometimes portals an opened Bootstrap menu to <body>, outside the toggle's dropdown wrapper.
+        // Associate that visible portal with the expanded toggle by nearest rendered bounds.
+        const origin = toggle.e.getBoundingClientRect?.();
+        const distance = (candidate) => {
+          const rect = candidate.getBoundingClientRect?.();
+          if (!origin || !rect) return Number.POSITIVE_INFINITY;
+          const x = Math.max(0, origin.left - rect.right, rect.left - origin.right);
+          const y = Math.max(0, origin.top - rect.bottom, rect.top - origin.bottom);
+          return x * x + y * y;
+        };
+        menu = menus.filter((candidate) => candidate !== toggle.e && !toggle.e.contains(candidate))
+          .sort((a, b) => distance(a) - distance(b))[0] || null;
+      }
+      if (!menu || !menu.matches?.(menuSelector)) continue;
+      for (const item of menu.querySelectorAll('a[href],button,[role="menuitem"],.dropdown-item,[data-action]')) {
+        if (targets.some((x) => x.e === item)) continue;
+        const d = descriptor(item, all.indexOf(item));
+        const name = d?.name || clean(item.innerText || item.textContent, 160);
+        if (!name) continue;
+        targets.push({ e: item, ...d, element_index: all.indexOf(item), name, kind: d?.url ? "navigation_open" : "action", hidden: !!d?.hidden || !visible(item), hidden_by: d?.hidden ? d.hidden_by : toggle.name, row_level: false });
+      }
+    }
+    // Some legacy Bootstrap screens toggle a visible <ul class="dropdown-menu"> without
+    // aria-expanded and outside any .dropdown wrapper. Include the live menu items directly.
+    for (const menu of menus) for (const item of menu.querySelectorAll('a[href],button,[role="menuitem"],.dropdown-item,[data-action]')) {
+      if (targets.some((x) => x.e === item)) continue;
+      const d = descriptor(item, all.indexOf(item)), name = d?.name || clean(item.innerText || item.textContent, 160);
+      if (name) targets.push({ e: item, ...d, element_index: all.indexOf(item), name, kind: d?.url ? "navigation_open" : "action", hidden: !!d?.hidden || !visible(item),
+        hidden_by: d?.hidden ? d.hidden_by : (visible(item) ? "visible dropdown menu" : "closed dropdown menu"), row_level: false });
+    }
+  }
+  const publicTargetsAll = targets.map(({ e, row_level, ...target }) => target);
+  const targetOffset = returnAll ? 0 : requestedOffset;
+  const targetPageSize = returnAll ? publicTargetsAll.length : requestedLimit;
+  const publicTargets = publicTargetsAll.slice(targetOffset, targetOffset + targetPageSize);
+  const targetIndexes = new Set(publicTargets.map((target) => target.element_index));
+  const snapshotControls = controls();
+  const truncated = {};
+  if (controlsTruncated) truncated.controls = { limit: controlsLimit, reason: "shared snapshot control cap" };
+  if (targetCandidateTruncated || targetScanTruncated || targetLimitTruncated)
+    truncated.targets = { generic_candidates: 400, generic_targets: 160, target_limit: targetLimit, ...(targetCandidateTruncated ? { candidate_cap_reached: true } : {}),
+      ...(targetScanTruncated ? { dom_scan_limit: 10000 } : {}), ...(targetLimitTruncated ? { target_cap_reached: true } : {}) };
+  const visibleHeadings = [...document.querySelectorAll("h1,h2,h3")].filter(visible);
+  const visibleLinks = [...document.querySelectorAll("a[href]")].map((e, index) => ({ e, index })).filter(({ e }) => visible(e));
+  if (visibleHeadings.length > 40) truncated.headings = { limit: 40 };
+  if (visibleLinks.length > 300) truncated.links = { limit: 300 };
+  const nextOffset = targetOffset + publicTargets.length < publicTargetsAll.length ? targetOffset + publicTargets.length : null;
+  if (nextOffset !== null) truncated.targets = { ...(truncated.targets || {}), page: { offset: targetOffset, limit: targetPageSize, targets_total: publicTargetsAll.length, next_offset: nextOffset } };
   return {
-    headings: [...document.querySelectorAll("h1,h2,h3")].filter(visible).slice(0, 40).map((e) => ({ role: "heading", level: Number(e.tagName[1]), name: nameOf(e) })),
-    links: [...document.querySelectorAll("a[href]")].map((e, index) => ({ e, index })).filter(({ e }) => visible(e)).slice(0, 300)
+    headings: visibleHeadings.slice(0, 40).map((e) => ({ role: "heading", level: Number(e.tagName[1]), name: nameOf(e) })),
+    links: visibleLinks.slice(0, 300)
       .map(({ e, index }) => {
-        const name = nameOf(e), href = e.href, download = e.hasAttribute("download") ? (e.getAttribute("download") || "") : "";
+        const name = nameOf(e), href = (() => { try { return new URL(e.getAttribute("href"), document.URL).href; } catch { return e.href; } })(), download = e.hasAttribute("download") ? (e.getAttribute("download") || "") : "";
         const type = e.getAttribute("type") || e.getAttribute("data-mime-type") || "";
         const likely = !!download || /^application\/(?:pdf|vnd\.openxmlformats-officedocument|rtf|vnd\.oasis\.opendocument)/i.test(type)
           || /\.(?:pdf|docx?|xlsx?|csv|tsv|txt|md|rtf|odt|png|jpe?g|gif|webp)(?:$|[?#])/i.test(href)
           || /(?:download|attachment|attached\s+file|file\s+download|скачать|загрузить|вложени|файл|завантажити|вкладен)/iu.test(`${name} ${href}`);
         return { name, href, index, element_index: all.indexOf(e), ...(likely ? { attachment_ref: true } : {}), ...(download ? { download_name: download.slice(0, 200) } : {}),
-          fingerprint: { role: roleOf(e) || "link", name, path_hash: pathHash(e, name) } };
+          fingerprint: fingerprintElement(e, name) };
       }),
-    controls: controls(), targets: publicTargets
+    controls: snapshotControls, targets: publicTargets,
+    url: location.href, origin: location.origin, offset: targetOffset, limit: targetPageSize, targets_total: publicTargetsAll.length,
+    next_offset: nextOffset, ...(Object.keys(truncated).length ? { truncated } : {})
   };
 };
 /** Resolve a stale locator by its exact role/name/path fingerprint with one bounded scan. */
 export const RESOLVE_REF = (r) => {
-  const clean = (s, n = 200) => `${s || ""}`.replace(/\s+/g, " ").trim().slice(0, n);
-  const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8, "0"); };
-  const editorRoot = (frame) => {
-    if (frame?.tagName !== "IFRAME") return null;
-    try { const doc = frame.contentDocument, body = doc?.body; return body ? (doc.querySelector('[contenteditable="true"],[contenteditable=""],[role="textbox"],.ProseMirror,.ql-editor,.ck-editor__editable,body#tinymce') || (body.isContentEditable || doc.designMode === "on" ? body : null)) : null; }
-    catch { return null; }
-  };
-  const richEditable = (e) => !!e && !e.matches?.("input,textarea") && (e.isContentEditable || (e.hasAttribute("contenteditable") && e.getAttribute("contenteditable") !== "false") || (e.getAttribute("role") || "").toLowerCase() === "textbox"
-    || (e.matches?.('.ProseMirror,.ql-editor,.ck-editor__editable,body#tinymce') && e.isContentEditable) || !!editorRoot(e));
-  const editorName = (e) => {
-    const labels = (node) => {
-      const out = [];
-      if (node.labels) for (const label of node.labels) out.push(label.innerText || label.textContent || "");
-      if (node.id) for (const label of document.querySelectorAll("label[for]")) if (label.htmlFor === node.id) out.push(label.innerText || label.textContent || "");
-      const wrapper = node.closest?.("label"); if (wrapper) out.push(wrapper.innerText || wrapper.textContent || "");
-      const ids = clean(node.getAttribute("aria-labelledby"));
-      if (ids) for (const id of ids.split(/\s+/)) { const label = document.getElementById(id); if (label) out.push(label.innerText || label.textContent || ""); }
-      return out.map((x) => clean(x)).filter(Boolean);
-    };
-    let region = e, backing = null;
-    for (let depth = 0; region && depth < 6 && !backing; depth++, region = region.parentElement) {
-      const fields = [...(region.querySelectorAll?.("textarea") || [])].filter((field) => field !== e);
-      if (!fields.length) continue;
-      const distance = (node, other) => { const seen = new Map(); let n = node, d = 0; while (n) { seen.set(n, d++); n = n.parentElement; } n = other; d = 0; while (n && !seen.has(n)) { d++; n = n.parentElement; } return n ? d + seen.get(n) : 999; };
-      backing = fields.sort((a, b) => distance(e, a) - distance(e, b))[0];
-    }
-    return [e.getAttribute("aria-label"), e.getAttribute("placeholder"), ...labels(e), backing?.getAttribute("aria-label"), backing?.getAttribute("placeholder"),
-      ...(backing ? labels(backing) : []), e.getAttribute("title"), e.getAttribute("name")].map((x) => clean(x)).find(Boolean) || "";
-  };
-  // a form field with no label, aria-label, placeholder or name is named by the caption just before it in its form group
-  // («Message *» above Freelancermap's bare <textarea id="cover-letter">), then by its id: an unnamed field was dropped (AW-195)
-  const fieldCaption = (x) => {
-    if (!x?.matches?.('textarea,select,input:not([type="hidden"])')) return "";
-    for (let n = x, depth = 0; n && n !== document.body && depth < 4; n = n.parentElement, depth++)
-      for (let p = n.previousElementSibling, k = 0; p && k < 3; p = p.previousElementSibling, k++) {
-        if (p.matches('input,textarea,select') || p.querySelector('input,textarea,select')) continue;
-        const c = p.cloneNode(true); c.querySelectorAll('button,[role=button],a,svg,[aria-hidden="true"],.d-none,[hidden]').forEach((y) => y.remove());
-        const t = `${c.textContent || ""}`.replace(/\s+/g, " ").replace(/[\s*:]+$/, "").trim();
-        if (t.length >= 2 && t.length <= 60) return t;
-      }
-    return `${x.id || ""}`.replace(/[-_]+/g, " ").trim().slice(0, 60);
-  };
-  const rowSelector = '[role="row"],[role="listitem"],tr,li,article,[role="article"],[data-thread-id],[data-message-id],.zA';
-  const fp = (x) => {
-    const role = (x.getAttribute("role") || "").toLowerCase(), tag = x.tagName.toLowerCase();
-    const gmailRow = /(^|\.)mail\.google\.com$/i.test(location.hostname) && x.classList.contains("zA");
-    const rowLevel = /^(row|listitem|article|link|tab|treeitem|gridcell)$/.test(role) || x.matches('tr,li,article,[role="article"]') || gmailRow;
-    const explicit = richEditable(x) ? editorName(x) : clean(x.getAttribute("aria-label") || x.getAttribute("title") || x.getAttribute("data-tooltip") || x.getAttribute("data-original-title") || x.getAttribute("placeholder") || x.labels?.[0]?.innerText);
-    let name = explicit;
-    if (!name && rowLevel) { const copy = x.cloneNode(true); copy.querySelectorAll("button,[role=button],[role=menuitem],svg,[aria-hidden=true]").forEach((n) => n.remove()); name = clean(copy.innerText || copy.textContent, 160); }
-    name ||= clean(x.innerText || x.textContent, 160) || (x.getAttribute("name") || "").trim().slice(0, 160) || fieldCaption(x);
-    const root = x.matches(rowSelector) ? x : x.closest(rowSelector) || x.parentElement || x, bits = []; let n = x, depth = 0;
-    while (n && n !== document.body && depth++ < 8) {
-      const stable = [n.id, n.getAttribute("role"), n.getAttribute("data-testid"), n.getAttribute("data-thread-id"), n.getAttribute("data-message-id"), n.getAttribute("data-legacy-thread-id"), n.getAttribute("data-legacy-message-id"), n.getAttribute("href")].filter(Boolean).join("|");
-      bits.push(`${n.tagName.toLowerCase()}:${[...n.classList].slice(0, 2).join(".")}:${stable}`);
-      if (n === root) break; n = n.parentElement;
-    }
-    const copy = root?.cloneNode?.(true);
-    copy?.querySelectorAll?.('[contenteditable],[role="textbox"],.ProseMirror,.ql-editor,.ck-editor__editable,iframe').forEach((n) => n.remove());
-    const rowText = clean(copy?.innerText || copy?.textContent, 500), hrefs = [...(root?.querySelectorAll?.("a[href]") || [])].slice(0, 8).map((a) => a.href).join("|");
-    return { role: role || (richEditable(x) ? "textbox" : tag === "a" ? "link" : tag), name, path_hash: hash(`${bits.reverse().join("/")}::${rowText}::${hrefs}::${name}`), tag, type: (x.getAttribute("type") || "").toLowerCase() };
+  const fingerprint = globalThis.__aiwElementFingerprint;
+  if (typeof fingerprint !== "function") return { error: "shared element fingerprint is not installed", code: "fingerprint_unavailable" };
+  const fp = (x) => fingerprint(x, null, globalThis.__aiwFieldCaption);
+  const fileInput = (x) => r.type === "file" && x?.tagName === "INPUT" && (x.getAttribute("type") || "").toLowerCase() === "file";
+  const available = (x) => !!x && x.isConnected && (x.getClientRects().length > 0 || fileInput(x));
+  const sameSelector = (x) => {
+    if (!r.selector || r.selector === "*") return true;
+    try { return !!x.matches?.(r.selector); } catch { return false; }
   };
   const same = (x) => {
-    if (!x || !x.isConnected || !x.getClientRects().length) return false;
+    if (!available(x) || !sameSelector(x)) return false;
     const got = fp(x), expected = r.fingerprint;
     const roleMatches = got.role === (expected?.role || r.role || got.role)
       || (r.comboboxOption && expected?.role === "option" && got.role === got.tag);
@@ -1465,10 +1628,58 @@ export const RESOLVE_REF = (r) => {
       && got.name === r.name && (!expected?.path_hash || got.path_hash === expected.path_hash);
   };
   const all = document.querySelectorAll("*"); let e = document.querySelectorAll(r.selector || "*")[r.index] || null;
+  if (r.handoverLocator) {
+    const roleOf = (node) => {
+      const explicit = `${node.getAttribute("role") || ""}`.trim().toLowerCase(); if (explicit) return explicit;
+      const tag = node.tagName.toLowerCase(), type = `${node.getAttribute("type") || ""}`.toLowerCase();
+      if (tag === "button" || (tag === "input" && ["button", "submit", "reset", "image"].includes(type))) return "button";
+      if (tag === "a" && node.hasAttribute("href")) return "link";
+      if (tag === "textarea" || (tag === "input" && !["checkbox", "radio", "button", "submit", "reset", "image", "hidden", "file"].includes(type))) return "textbox";
+      if (tag === "select") return node.multiple ? "listbox" : "combobox";
+      if (tag === "input" && ["checkbox", "radio"].includes(type)) return type;
+      if (node.isContentEditable || node.getAttribute("contenteditable") === "true") return "textbox";
+      if (/^h[1-6]$/.test(tag)) return "heading";
+      if (tag === "p") return "paragraph";
+      return "";
+    };
+    const selected = (node) => {
+      if (!node || !node.isConnected || !node.getClientRects().length) return false;
+      const got = fp(node), sensitive = /(?:password|passcode|secret|token|api[_ -]?key|credit.?card|card.?number|cvc|cvv|otp|one.?time|verification.?code|security.?code|hidden|парол|секрет|токен|карт|код.?подтвержд)/i;
+      const markers = `${got.type} ${got.name} ${node.getAttribute("autocomplete") || ""} ${node.id || ""} ${node.getAttribute("name") || ""}`;
+      return !sensitive.test(markers) && got.tag === r.tag && got.type === (r.type || "") && roleOf(node) === r.role && got.name === r.name;
+    };
+    let matches = [];
+    try { matches = [...document.querySelectorAll(r.handoverSelector || "")].filter(selected); } catch { }
+    if (matches.length !== 1) matches = [...all].filter(selected);
+    if (matches.length !== 1) return { error: "stale element ref: the owner-picked element is gone or ambiguous; take a new snapshot", code: "stale_ref" };
+    return { selector: "*", index: [...all].indexOf(matches[0]) };
+  }
+  if (r.require_unique) {
+    const unique = (x) => {
+      if (!available(x) || !sameSelector(x)) return false;
+      const got = fp(x);
+      return got.tag === r.tag && got.type === (r.type || "")
+        && got.role === (r.fingerprint?.role || r.role || got.role)
+        && got.name === (r.fingerprint?.name ?? r.name);
+    };
+    const matches = []; const limit = Math.min(all.length, 10000);
+    for (let i = 0; i < limit; i++) if (unique(all[i])) { matches.push(i); if (matches.length > 1) break; }
+    if (matches.length !== 1) return { error: "stale element ref: the page changed and this target is gone or ambiguous; take a new snapshot", code: "stale_ref" };
+    return { selector: "*", index: matches[0] };
+  }
   if (same(e)) return { selector: r.selector || "*", index: r.index };
   if (!same(e) && r.fingerprint?.path_hash) {
     const matches = []; const limit = Math.min(all.length, 10000);
     for (let i = 0; i < limit; i++) if (same(all[i])) { matches.push(i); if (matches.length > 1) break; }
+    if (!matches.length && (r.fingerprint?.name ?? r.name)) {
+      const loose = (x) => {
+        if (!available(x)) return false;
+        const got = fp(x);
+        return got.tag === r.tag && got.type === (r.type || "") && got.role === (r.fingerprint?.role || r.role || got.role)
+          && got.name === (r.fingerprint?.name ?? r.name);
+      };
+      for (let i = 0; i < limit; i++) if (loose(all[i])) { matches.push(i); if (matches.length > 1) break; }
+    }
     if (matches.length !== 1) return { error: "stale element ref: the page changed and this target is gone or ambiguous; take a new snapshot", code: "stale_ref" };
     return { selector: "*", index: matches[0] };
   }
@@ -1550,7 +1761,10 @@ export const FIELD_VALUE = ({ selector, index, chunk = false, offset = 0, limit 
   if (!e || !e.isConnected) return { gone: true };
   const type = (e.getAttribute("type") || "").toLowerCase();
   const autocomplete = e.getAttribute("autocomplete") || "";
-  const secret = type === "password" || /(?:^|\s)(?:cc-[a-z-]+|one-time-code|current-password|new-password)(?:\s|$)/i.test(autocomplete);
+  const name = e.getAttribute("name") || "", id = e.id || "", aria_label = e.getAttribute("aria-label") || "";
+  const label = [...(e.labels || [])].map((item) => item.innerText || item.textContent || "").join(" ");
+  const secret = type === "password" || /(?:^|\s)(?:cc-[a-z-]+|one-time-code|current-password|new-password)(?:\s|$)/i.test(autocomplete)
+    || /(?:app[\s_-]*secret|client[\s_-]*secret|api[\s_-]*key|access[\s_-]*token|secret[\s_-]*(?:key|token)?)/i.test(`${name} ${id} ${aria_label} ${label}`);
   const editorRoot = (node) => {
     if (node?.tagName === "IFRAME") {
       try { const doc = node.contentDocument, body = doc?.body; return body ? (doc.querySelector('[contenteditable="true"],[contenteditable=""],[role="textbox"],.ProseMirror,.ql-editor,.ck-editor__editable,body#tinymce') || (body.isContentEditable || doc.designMode === "on" ? body : null)) : null; }
@@ -1576,7 +1790,7 @@ export const FIELD_VALUE = ({ selector, index, chunk = false, offset = 0, limit 
     const value = `${richEditor.innerText ?? richEditor.textContent ?? ""}`.replace(/\r/g, "").replace(/[\t ]+/g, " ").trim();
     const backing = backingTextarea();
     let backingText = backing?.value ?? "";
-    if (/^\s*</.test(backingText)) { const box = (e.ownerDocument || document).createElement("div"); box.innerHTML = backingText; backingText = box.innerText ?? box.textContent ?? ""; }
+    if (/^\s*</.test(backingText)) { const doc = e.ownerDocument || document; const parsed = new (doc.defaultView || window).DOMParser().parseFromString(backingText, "text/html").body; backingText = parsed.innerText ?? parsed.textContent ?? ""; }
     return { value, rich_text: true, ...(backing ? { backing_value_matches: normalizeText(backingText) === normalizeText(value), backing_value_length: `${backing.value || ""}`.length } : {}) };
   };
   const comboState = () => {
@@ -1678,7 +1892,7 @@ export const FIELD_VALUE = ({ selector, index, chunk = false, offset = 0, limit 
     const value = e.isContentEditable && !("value" in e) ? (e.innerText || "").replace(/\n$/, "") : `${e.value ?? ""}`;
     return { value, ...(comboState() || {}) };
   }
-  if (secret) return { error: "field_value is not available for password, card or one-time-code fields", code: "secret_field_refused" };
+  if (secret) return { error: "field_value is not available for password, card, one-time-code or token fields", code: "secret_field_refused" };
   const textInput = e.tagName === "TEXTAREA" || (e.tagName === "INPUT" && !/^(?:button|submit|reset|image|checkbox|radio|hidden|file|password)$/i.test(type)) || !!richEditor;
   if (!textInput) return { error: "field_value requires a text input, textarea or textbox", code: "not_text_field" };
   const rich = richValue(), value = rich?.value ?? `${e.value ?? ""}`;
@@ -1686,11 +1900,12 @@ export const FIELD_VALUE = ({ selector, index, chunk = false, offset = 0, limit 
   const size = Number.isSafeInteger(Number(limit)) ? Math.min(20000, Math.max(1, Number(limit))) : 4000;
   const end = start + size;
   return { ...(rich || {}), value: value.slice(start, end), offset: start, next_offset: end < value.length ? end : null, length: value.length,
-    maxlength: e.maxLength >= 0 ? e.maxLength : null, type, autocomplete_attr: autocomplete, ...(comboState() || {}) };
+    maxlength: e.maxLength >= 0 ? e.maxLength : null, type, name, id, label, aria_label, autocomplete_attr: autocomplete, ...(comboState() || {}) };
 };
 
 /** Select a visible custom option by pointer events; native datalist choices are applied through their owning input. */
-export const COMBO_OPTION_CLICK = ({ selector, index, list_id, value, id = "", label = "", option = false }) => {
+export const COMBO_OPTION_CLICK = ({ selector, index, list_id, value, id = "", label = "", option = false, refuse_panel = false }) => {
+  if (refuse_panel && /(?:^|\.)kra\.name\.?$/i.test(location.hostname)) return { error: "the page turned into the kra.name panel before the action; take a new snapshot", code: "approval_state_changed" };
   if (list_id && document.getElementById(list_id)?.tagName === "DATALIST") {
     const input = document.querySelectorAll(selector)[index];
     if (!input || !input.isConnected || !input.getClientRects().length || input.tagName !== "INPUT" || input.getAttribute("list") !== list_id)

@@ -5,6 +5,40 @@
   "confirm_eyebrow": {
     "message": "ЛОКАЛЬНЕ ПІДТВЕРДЖЕННЯ"
   },
+  "confirm_review_title": { "message": "Перевірте запит перед рішенням" },
+  "confirm_requester": { "message": "Хто просить" },
+  "confirm_requester_aiworker": { "message": "ШІ-працівник AI Worker у поточному сеансі" },
+  "confirm_requester_support": { "message": "Адміністратор підтримки AI Worker" },
+  "confirm_change": { "message": "Що зміниться" },
+  "confirm_allow_action": { "message": "Дозволити цю дію" },
+  "confirm_owner_gate_warning": { "message": "Сайт і ШІ не можуть підтвердити дію замість вас. Дозвіл діє лише один раз." },
+  "confirm_control": { "message": "елемент сайту" },
+  "confirm_file": { "message": "вибраний файл" },
+  "confirm_do_click": { "message": "Натиснути «$target$»", "placeholders": { "target": { "content": "$1" } } },
+  "confirm_do_fill": { "message": "Заповнити поле «$target$»", "placeholders": { "target": { "content": "$1" } } },
+  "confirm_do_fill_value": { "message": "Змінити поле «$target$» на «$value$»", "placeholders": { "target": { "content": "$1" }, "value": { "content": "$2" } } },
+  "confirm_do_select": { "message": "Вибрати значення в полі «$target$»", "placeholders": { "target": { "content": "$1" } } },
+  "confirm_do_select_value": { "message": "Вибрати «$value$» у полі «$target$»", "placeholders": { "value": { "content": "$1" }, "target": { "content": "$2" } } },
+  "confirm_do_keypress": { "message": "Натиснути клавішу «$key$» на «$target$»", "placeholders": { "key": { "content": "$1" }, "target": { "content": "$2" } } },
+  "confirm_do_upload": { "message": "Додати файл «$file$» до «$target$»", "placeholders": { "file": { "content": "$1" }, "target": { "content": "$2" } } },
+  "confirm_action_aiworker": { "message": "Дія ШІ-працівника AI Worker" },
+  "confirm_password_mode": { "message": "Спосіб пароля" },
+  "confirm_mode_preset": { "message": "заздалегідь заданий пароль" },
+  "confirm_mode_unique": { "message": "унікальний пароль для цього сайту" },
+  "confirm_change_close": { "message": "Закриються лише зазначені вкладки AI Worker." },
+  "confirm_change_secret_transfer": { "message": "Секрет буде збережений в AI Worker у зашифрованому вигляді." },
+  "confirm_change_password_generate": { "message": "Поле пароля буде заповнене, а новий запис збережений у локальному сховищі розширення." },
+  "confirm_change_password_fill": { "message": "Пароль буде переданий у поле сайту після підтвердження." },
+  "confirm_change_post": { "message": "Після дозволу сайт отримає цю форму." },
+  "confirm_change_click": { "message": "Сайт виконає дію вибраного елемента." },
+  "confirm_change_field": { "message": "Вибране поле зміниться." },
+  "confirm_change_upload": { "message": "Файл буде доданий до форми на сторінці." },
+  "confirm_change_keypress": { "message": "Сторінка отримає цю клавішу." },
+  "confirm_change_default": { "message": "ШІ-працівник виконає зазначену вище дію на сайті." },
+  "confirm_expiry_under_minute": { "message": "Залишилося менше хвилини на рішення." },
+  "confirm_expiry_minute": { "message": "Залишилася приблизно одна хвилина." },
+  "confirm_expiry_minutes_few": { "message": "Залишилося приблизно $minutes$ хвилини.", "placeholders": { "minutes": { "content": "$1" } } },
+  "confirm_expiry_minutes_many": { "message": "Залишилося приблизно $minutes$ хвилин.", "placeholders": { "minutes": { "content": "$1" } } },
   "confirm_loading": {
     "message": "Перевіряємо запит…"
   },
@@ -21,7 +55,7 @@
     "message": "Сайт"
   },
   "confirm_origin_frame": {
-    "message": "Джерело поля"
+    "message": "Усередині сторінки:"
   },
   "confirm_action": {
     "message": "Дія"
@@ -38,6 +72,10 @@
   "confirm_password_submit": {
     "message": "Підтвердити й заповнити"
   },
+  "confirm_secret_transfer_title": { "message": "Перенести секрет до AI Worker?" },
+  "confirm_secret_transfer_warning": { "message": "Перенесення відбудеться лише після вашого підтвердження. Значення надійде прямо до AI Worker і буде збережене зашифрованим; ШІ його не побачить. Секрет не потрапить до MCP, журналів і відповідей." },
+  "confirm_secret_transfer_action": { "message": "Передати секрет до AI Worker без показу ШІ" },
+  "confirm_secret_transfer_submit": { "message": "Підтвердити перенесення секрету" },
   "confirm_close_submit": {
     "message": "Підтвердити закриття вкладок"
   },
@@ -243,8 +281,12 @@
   "pair_status_running_account": {
     "message": "Виконується завдання «$name$» акаунта «$account$»",
     "placeholders": {
-      "name": { "content": "$1" },
-      "account": { "content": "$2" }
+      "name": {
+        "content": "$1"
+      },
+      "account": {
+        "content": "$2"
+      }
     }
   },
   "pair_device_name": {
@@ -256,7 +298,7 @@
     }
   },
   "pair_code_label": {
-    "message": "Код із панелі"
+    "message": "Код підключення"
   },
   "pair_install_button": {
     "message": "Підключити"
@@ -271,7 +313,10 @@
     "message": "Підключити за кодом"
   },
   "pair_panel_link": {
-    "message": "Панель AI Worker → Завдання AI-співробітникам → Браузери → Підключити браузер"
+    "message": "Відкрити браузери в панелі AI Worker"
+  },
+  "mcp_panel_link": {
+    "message": "Відкрити налаштування цього браузера в панелі"
   },
   "pair_code_once": {
     "message": "Код одноразовий — після підключення він більше не потрібен."
@@ -293,6 +338,226 @@
   },
   "pair_forget_error": {
     "message": "Не вдалося підтвердити відключення. Підключення збережено; спробуйте ще раз, коли сервер буде доступний."
+  },
+  "pairings_heading": {
+    "message": "Підключення"
+  },
+  "pairing_loading": {
+    "message": "Завантаження"
+  },
+  "pair_disconnect": {
+    "message": "Відключити"
+  },
+  "pair_disconnect_confirm": {
+    "message": "Цей браузер перестане отримувати завдання. Підключіть його знову за новим кодом."
+  },
+  "cancel": {
+    "message": "Скасувати"
+  },
+  "pairing_aiw": {
+    "message": "AI Worker"
+  },
+  "pairing_aiw_account": {
+    "message": "AI Worker — $account$",
+    "placeholders": {
+      "account": {
+        "content": "$1"
+      }
+    }
+  },
+  "pairing_gloap": {
+    "message": "Gloap — ІІ-інспектор"
+  },
+  "pairing_gloap_label": {
+    "message": "Gloap — ІІ-інспектор $label$",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "pairing_disconnected": {
+    "message": "Не підключено"
+  },
+  "pairing_working": {
+    "message": "Виконується завдання"
+  },
+  "pairing_connected": {
+    "message": "Підключено"
+  },
+  "pairing_error": {
+    "message": "Немає зв’язку"
+  },
+  "gloap_busy": {
+    "message": "Виконується завдання ІІ-інспектора"
+  },
+  "gloap_last_job": {
+    "message": "Останнє завдання: $source$ · $kind$ · $status$ · $at$",
+    "placeholders": {
+      "source": {
+        "content": "$1"
+      },
+      "kind": {
+        "content": "$2"
+      },
+      "status": {
+        "content": "$3"
+      },
+      "at": {
+        "content": "$4"
+      }
+    }
+  },
+  "gloap_error_label": {
+    "message": "Помилка Gloap"
+  },
+  "gloap_permission_text": {
+    "message": "Для завдання Gloap потрібен доступ до сайту: $hosts$",
+    "placeholders": {
+      "hosts": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_host_pending_badge": {
+    "message": "Gloap запитує доступ"
+  },
+  "gloap_host_request": {
+    "message": "Gloap запитує доступ до сайту $host$ — джерело: $source$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      },
+      "source": {
+        "content": "$2"
+      }
+    }
+  },
+  "gloap_host_approve": {
+    "message": "Дозволити"
+  },
+  "gloap_host_deny": {
+    "message": "Відхилити"
+  },
+  "gloap_host_action_error": {
+    "message": "Не вдалося зберегти рішення."
+  },
+  "gloap_host_policy_heading": {
+    "message": "Доступ до сайтів для підключення $pairing$",
+    "placeholders": {
+      "pairing": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_host_pending_heading": {
+    "message": "Очікують на ваше рішення"
+  },
+  "gloap_host_no_pending": {
+    "message": "Немає запитів на доступ."
+  },
+  "gloap_host_approved_heading": {
+    "message": "Дозволені сайти"
+  },
+  "gloap_host_no_approved": {
+    "message": "Поки немає дозволених сайтів."
+  },
+  "gloap_host_remove": {
+    "message": "Прибрати"
+  },
+  "gloap_host_denied_heading": {
+    "message": "Відхилені сайти"
+  },
+  "gloap_host_no_denied": {
+    "message": "Немає відхилених сайтів."
+  },
+  "gloap_host_allow_denied": {
+    "message": "Дозволити"
+  },
+  "gloap_manage_hosts": {
+    "message": "Керувати сайтами в налаштуваннях"
+  },
+  "gloap_allow_site": {
+    "message": "Дозволити доступ до всіх сайтів"
+  },
+  "gloap_code_label": {
+    "message": "Одноразовий код із кабінету Gloap (діє 15 хвилин)"
+  },
+  "gloap_code_expired": {
+    "message": "Термін дії коду минув. Запросіть новий код у кабінеті Gloap."
+  },
+  "gloap_cabinet_link": {
+    "message": "Кабінет ІІ-інспектора Gloap"
+  },
+  "gloap_pair_button": {
+    "message": "Підключити Gloap"
+  },
+  "gloap_pair_prepare": {
+    "message": "Перевірити код"
+  },
+  "gloap_pair_checking": {
+    "message": "Перевіряємо код…"
+  },
+  "gloap_pair_confirm": {
+    "message": "Підключити"
+  },
+  "gloap_pair_confirming": {
+    "message": "Підключення…"
+  },
+  "gloap_pair_cancel": {
+    "message": "Скасувати"
+  },
+  "gloap_pair_cancel_error": {
+    "message": "Не вдалося скасувати підключення."
+  },
+  "gloap_pair_hosts_intro": {
+    "message": "ІІ-інспектор Gloap $label$ працюватиме на сайтах:",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_pair_hosts_intro_empty": {
+    "message": "ІІ-інспектор Gloap $label$ поки не отримав список сайтів.",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_pair_hosts_intro_no_label": {
+    "message": "ІІ-інспектор Gloap працюватиме на цих сайтах:"
+  },
+  "gloap_pair_hosts_intro_empty_no_label": {
+    "message": "ІІ-інспектор Gloap поки не отримав список сайтів."
+  },
+  "gloap_pair_approved_heading": {
+    "message": "Сайти, підключені до Gloap"
+  },
+  "gloap_pair_host_denied": {
+    "message": "заборонено для Gloap"
+  },
+  "gloap_pair_host_fallback": {
+    "message": "Для сайтів поза списком розширення запитає дозвіл під час першого завдання."
+  },
+  "gloap_pair_permissions_denied": {
+    "message": "Дозвольте доступ до перелічених сайтів у вікні браузера, щоб підключити Gloap."
+  },
+  "gloap_code_required": {
+    "message": "Введіть одноразовий код Gloap."
+  },
+  "gloap_pairing": {
+    "message": "Підключення…"
+  },
+  "gloap_pair_error": {
+    "message": "Не вдалося підключити Gloap."
+  },
+  "gloap_disconnect": {
+    "message": "Відключити Gloap"
+  },
+  "gloap_unpair_error": {
+    "message": "Не вдалося відключити Gloap."
   },
   "vault_heading": {
     "message": "Сховище паролів"
@@ -335,7 +600,11 @@
   },
   "self_update_notice": {
     "message": "Доступна версія $version$ — розширення перезавантажиться, коли завершаться завдання",
-    "placeholders": { "version": { "content": "$1" } }
+    "placeholders": {
+      "version": {
+        "content": "$1"
+      }
+    }
   },
   "owner_handoff_help": {
     "message": "Заповніть форму й надішліть її самостійно. AI Worker не натискає кнопку надсилання й не проходить CAPTCHA."
@@ -345,5 +614,233 @@
   },
   "owner_handoff_skip": {
     "message": "Пропустити"
-  }
+  },
+  "chat_open_button": {
+    "message": "Чат"
+  },
+  "chat_open_error": {
+    "message": "Не вдалося відкрити чат"
+  },
+  "chat_panel_title": { "message": "AI Worker — Чат" },
+  "chat_panel_label": { "message": "Чат зі ШІ" },
+  "chat_nav_chat": { "message": "Чат" },
+  "chat_nav_inspector": { "message": "Інспектор" },
+  "chat_connection_loading": { "message": "Завантаження…" },
+  "chat_connection_connected": { "message": "Підключено до сервера" },
+  "chat_connection_unpaired": { "message": "Браузер не підключено до облікового запису AI Worker" },
+  "chat_connection_connecting": { "message": "Підключення до сервера…" },
+  "chat_connection_offline": { "message": "Немає зв’язку із сервером" },
+  "chat_state_load_error": { "message": "Не вдалося завантажити стан чату. Перевірте підключення та повторіть спробу." },
+  "chat_error_heading": { "message": "Не вдалося зв’язатися з AI Worker" },
+  "chat_reconnect_extension": { "message": "Розширення не підключене до облікового запису. Підключіть його в налаштуваннях AI Worker і повторіть запит." },
+  "chat_retry": { "message": "Повторити" },
+  "chat_persona_label": { "message": "Кому доручити" },
+  "chat_messages_label": { "message": "Історія чату" },
+  "chat_input_placeholder": { "message": "Напишіть або надиктуйте завдання…" },
+  "chat_input_label": { "message": "Повідомлення" },
+  "chat_mic_button": { "message": "Записати голосове повідомлення" },
+  "handover_owner_turn_heading": { "message": "Потрібна ваша дія" },
+  "handover_show_field": { "message": "Показати поле" },
+  "handover_attach_file": { "message": "Файл" },
+  "handover_screenshot": { "message": "Знімок вкладки" },
+  "handover_screenshot_area": { "message": "Знімок області" },
+  "handover_element_label": { "message": "Елемент" },
+  "handover_pick_element": { "message": "Вибрати поле" },
+  "handover_cancel_pick": { "message": "Скасувати вибір" },
+  "handover_picker_hint": { "message": "Наведіть курсор і натисніть на поле. Клацання залишиться в інспекторі." },
+  "handover_secret_element": { "message": "Секретне поле не додано: його значення не можна передавати в чат." },
+  "handover_page_only_secret": { "message": "Введіть код у поле на сторінці. Не надсилайте його в чат." },
+  "handover_sensitive_text": { "message": "Повідомлення містить пароль, платіжні дані або код. Введіть ці дані лише на сторінці." },
+  "handover_sending": { "message": "Надсилаю до діалогу переданої вкладки…" },
+  "handover_progress_doing": { "message": "Виконую" },
+  "handover_progress_waiting_owner": { "message": "Чекаю на вас" },
+  "handover_progress_saved": { "message": "Збережено" },
+  "handover_copy": { "message": "Скопіювати" },
+  "handover_copied": { "message": "Скопійовано" },
+  "handover_comment_placeholder": { "message": "Коментар до поля" },
+  "handover_remove": { "message": "Прибрати" },
+  "handover_screenshot_ready": { "message": "Знімок додано. Поля форми приховано." },
+  "handover_copy_failed": { "message": "Не вдалося скопіювати значення." },
+  "handover_value": { "message": "Значення" },
+  "handover_file_limit": { "message": "Виберіть не більше п’яти файлів до 4 МБ кожен (до 12 МБ загалом)." },
+  "handover_field_missing": { "message": "Поле не знайдено після оновлення сторінки. Виберіть його знову." },
+  "handover_field_show_failed": { "message": "Не вдалося показати поле на сторінці." },
+  "handover_screenshot_failed": { "message": "Не вдалося безпечно зробити знімок вкладки." },
+  "handover_picker_failed": { "message": "Не вдалося вибрати елемент на цій сторінці." },
+  "handover_elements_limit": { "message": "Можна вибрати не більше восьми елементів." },
+  "handover_owner_turn_expired": { "message": "Цей запит уже завершився або минув." },
+  "handover_notification_title": { "message": "Відповідь щодо переданої вкладки" },
+  "handover_notification_new": { "message": "Нове повідомлення від ШІ" },
+  "chat_send_button": { "message": "Надіслати" },
+  "chat_transfer_button": { "message": "Передати вкладку" },
+  "chat_duration_10": { "message": "10 хв" },
+  "chat_duration_30": { "message": "30 хв" },
+  "chat_duration_60": { "message": "1 год" },
+  "chat_duration_120": { "message": "2 год" },
+  "chat_duration_240": { "message": "4 год" },
+  "chat_duration_1440": { "message": "24 год" },
+  "chat_pending_confirmation": { "message": "ШІ підготував зміни. Перегляньте розмову та підтвердьте їх тут." },
+  "chat_apply": { "message": "Підтвердити й застосувати" },
+  "chat_discard": { "message": "Відхилити" },
+  "chat_execute_plan": { "message": "Виконати" },
+  "chat_confirm_submit": { "message": "Надіслати форму?" },
+  "chat_cancel_plan": { "message": "Скасувати" },
+  "chat_save_site_template": { "message": "Зберегти як шаблон для цього сайту" },
+  "chat_wrong_answer": { "message": "Відповідь неправильна" },
+  "chat_wrong_sent": { "message": "Передано розробникам" },
+  "chat_followup_yes": { "message": "Так" },
+  "chat_followup_no": { "message": "Ні" },
+  "chat_wrong_limited": { "message": "Досягнуто ліміт надсилання" },
+  "chat_privacy": { "message": "Не надсилайте паролі, дані карток або одноразові коди." },
+  "chat_status_unpaired": { "message": "Підключіть розширення до облікового запису AI Worker" },
+  "chat_status_handover_pending": { "message": "Вкладку передано, очікуємо підключення ШІ" },
+  "chat_status_active": { "message": "ШІ керує цією вкладкою" },
+  "chat_status_detached": { "message": "ШІ більше не керує цією вкладкою" },
+  "chat_return_tab": { "message": "Повернути вкладку" },
+  "chat_return_done": { "message": "Передачу вкладки скасовано." },
+  "chat_detach_ai": { "message": "Від’єднати ШІ" },
+  "chat_detach_done": { "message": "ШІ від’єднано від вкладки." },
+  "chat_sending": { "message": "Надсилаю повідомлення…" },
+  "chat_processing": { "message": "Обробляю підтвердження…" },
+  "chat_transfer_done": { "message": "Вкладку передано. Можете продовжити завдання в чаті." },
+  "chat_recording": { "message": "Запис… Натисніть ще раз, щоб розпізнати мовлення." },
+  "chat_transcript_ready": { "message": "Текст розпізнано. Перевірте його та надішліть." },
+  "chat_audio_too_large": { "message": "Запис завеликий. Запишіть коротше повідомлення." },
+  "chat_voice_unavailable": { "message": "Дозвольте доступ до мікрофона для голосового введення." },
+  "prof_title": {
+    "message": "AI Worker — Проф. режим"
+  },
+  "prof_pick_button": {
+    "message": "Вибрати елемент"
+  },
+  "prof_pick_cancel": {
+    "message": "Скасувати вибір"
+  },
+  "prof_pick_hint": {
+    "message": "Наведіть курсор і натисніть на елемент сторінки. Цей клік не буде переданий сайту."
+  },
+  "prof_pick_error": {
+    "message": "Не вдалося вибрати елемент на цій сторінці"
+  },
+  "prof_selector": {
+    "message": "Рекомендований селектор"
+  },
+  "prof_copy_selector": {
+    "message": "Копіювати селектор"
+  },
+  "prof_step_example": {
+    "message": "Приклад кроку"
+  },
+  "prof_copy_step": {
+    "message": "Копіювати JSON кроку"
+  },
+  "prof_tag": {
+    "message": "Тег"
+  },
+  "prof_role": {
+    "message": "Роль"
+  },
+  "prof_role_value_button": {
+    "message": "кнопка"
+  },
+  "prof_role_value_link": {
+    "message": "посилання"
+  },
+  "prof_role_value_textbox": {
+    "message": "поле введення"
+  },
+  "prof_role_value_combobox": {
+    "message": "список вибору"
+  },
+  "prof_role_value_listbox": {
+    "message": "список"
+  },
+  "prof_role_value_checkbox": {
+    "message": "прапорець"
+  },
+  "prof_role_value_radio": {
+    "message": "перемикач"
+  },
+  "prof_role_value_switch": {
+    "message": "перемикач"
+  },
+  "prof_role_value_heading": {
+    "message": "заголовок"
+  },
+  "prof_role_value_paragraph": {
+    "message": "абзац"
+  },
+  "prof_name": {
+    "message": "Назва"
+  },
+  "prof_type": {
+    "message": "Тип"
+  },
+  "prof_current_value": {
+    "message": "Поточне значення"
+  },
+  "prof_secret": {
+    "message": "Секретне поле існує; значення приховано"
+  },
+  "prof_secret_name": {
+    "message": "Секретне поле"
+  },
+  "prof_matches": {
+    "message": "Збігів за селектором: $count$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "prof_unique": {
+    "message": "Селектор унікальний"
+  },
+  "prof_not_unique": {
+    "message": "Селектор не унікальний"
+  },
+  "prof_ambiguous_basis": {
+    "message": "$count$ елементів мають таку саму назву; показано точний CSS-шлях",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "prof_copied": {
+    "message": "Скопійовано"
+  },
+  "prof_copy_failed": {
+    "message": "Не вдалося скопіювати"
+  },
+  "prof_no_active_tab": {
+    "message": "Немає активної вкладки сайту"
+  },
+  "prof_unsupported_page": {
+    "message": "Вибір доступний лише на звичайній сторінці сайту"
+  },
+  "pair_unified_hint": {
+    "message": "Введіть код підключення з kra.name або Gloap — сервіс визначиться автоматично."
+  },
+  "pair_unified_code_label": {
+    "message": "Код підключення"
+  },
+  "pair_code_invalid": {
+    "message": "Неправильний формат коду. Перевірте код підключення."
+  },
+  "pair_code_rejected": {
+    "message": "Код не прийнято. Перевірте його та запросіть новий."
+  },
+  "task_panel_heading": { "message": "Потрібна ваша дія" },
+  "task_done": { "message": "Готово" },
+  "task_not_ok": { "message": "Не виходить" },
+  "task_answer_label": { "message": "Відповідь для завдання" },
+  "task_privacy": { "message": "Не надсилайте сюди паролі, дані карток або коди — введіть їх лише на сторінці." },
+  "task_continue_default": { "message": "Завершіть дію на сторінці завдання." },
+  "task_element_prefix": { "message": "Елемент на сторінці:" },
+  "task_enter_answer": { "message": "Введіть відповідь вище." },
+  "task_choose_option": { "message": "Виберіть один із запропонованих варіантів." },
+  "task_answer_failed": { "message": "Не вдалося передати відповідь." },
+  "task_not_ok_sent": { "message": "Завдання поверне цей крок для налаштування помилки." },
+  "task_answer_sent": { "message": "Відповідь передано завданню." }
 }

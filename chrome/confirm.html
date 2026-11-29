@@ -1,28 +1,30 @@
 <!doctype html>
 <html lang="ru">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>__MSG_confirm_page_title__</title><link rel="stylesheet" href="confirm.css"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title data-i18n="confirm_page_title">Подтверждение AI Worker</title><link rel="stylesheet" href="confirm.css"></head>
 <body>
   <main>
-    <p class="eyebrow">__MSG_confirm_eyebrow__</p>
-    <h1 id="title">__MSG_confirm_loading__</h1>
-    <p id="warning" class="warning">__MSG_confirm_password_warning__</p>
+    <p class="eyebrow" data-i18n="confirm_eyebrow">ЛОКАЛЬНОЕ ПОДТВЕРЖДЕНИЕ</p>
+    <h1 id="title" data-i18n="confirm_review_title">Проверьте запрос</h1>
+    <p id="warning" class="warning" hidden></p>
     <p id="close-reasons" class="warning" hidden></p>
     <dl>
-      <dt id="top-label">__MSG_confirm_origin_top__</dt><dd id="top-origin"></dd>
-      <dt id="frame-label">__MSG_confirm_origin_frame__</dt><dd id="frame-origin"></dd>
-      <dt>__MSG_confirm_action__</dt><dd id="action"></dd>
-      <dt id="password-mode-label" hidden>Способ пароля</dt><dd id="password-mode" hidden></dd>
-      <dt id="close-tabs-label" hidden>__MSG_confirm_close_tabs__</dt><dd id="close-tabs" hidden></dd>
-      <dt id="account-view-label">__MSG_confirm_account__</dt><dd id="account"></dd>
-      <dt id="entry-view-label">__MSG_confirm_entry__</dt><dd id="label-view"></dd>
+      <div class="detail" id="requester-row"><dt data-i18n="confirm_requester">Задание или ИИ-сотрудник</dt><dd id="requester"></dd></div>
+      <div class="detail" id="site-row"><dt data-i18n="confirm_origin_top">Сайт</dt><dd id="site"></dd></div>
+      <div class="detail" id="frame-origin-row" hidden><dt data-i18n="confirm_origin_frame">Внутри страницы:</dt><dd id="frame-origin"></dd></div>
+      <div class="detail" id="action-row"><dt data-i18n="confirm_action">Действие ИИ</dt><dd id="action"></dd></div>
+      <div class="detail" id="change-row"><dt data-i18n="confirm_change">Что изменится</dt><dd id="change"></dd></div>
+      <div class="detail" id="password-mode-row" hidden><dt data-i18n="confirm_password_mode">Способ пароля</dt><dd id="password-mode"></dd></div>
+      <div class="detail" id="account-row" hidden><dt data-i18n="confirm_account">Учётная запись</dt><dd id="account"></dd></div>
+      <div class="detail" id="entry-row" hidden><dt data-i18n="confirm_entry">Запись</dt><dd id="entry"></dd></div>
+      <div class="detail" id="close-tabs-row" hidden><dt data-i18n="confirm_close_tabs">Вкладки</dt><dd id="close-tabs"></dd></div>
     </dl>
     <form id="owner-fields" hidden>
-      <label><span id="account-input-label">__MSG_confirm_account_input__</span> <input id="account-input" type="text" autocomplete="username" maxlength="254" required></label>
-      <label><span id="entry-input-label">__MSG_confirm_label_input__</span> <input id="label-input" type="text" maxlength="80" required></label>
+      <label><span id="account-input-label" data-i18n="confirm_account_input">Логин или электронная почта</span><input id="account-input" type="text" autocomplete="username" maxlength="254" required></label>
+      <label><span id="entry-input-label" data-i18n="confirm_label_input">Название записи</span><input id="label-input" type="text" maxlength="80" required></label>
     </form>
     <p id="expires" class="muted"></p>
     <p id="status" role="status" class="error" hidden></p>
-    <div class="buttons"><button id="cancel" class="secondary" type="button">__MSG_confirm_cancel__</button><button id="confirm" class="primary" type="button" disabled>__MSG_confirm_password_submit__</button></div>
+    <div class="buttons"><button id="cancel" class="secondary" type="button" data-i18n="confirm_cancel">Отмена</button><button id="confirm" class="primary" type="button" data-i18n="confirm_allow_action" disabled>Разрешить это действие</button></div>
   </main>
   <script type="module" src="confirm.mjs"></script>
 </body>

@@ -5,6 +5,40 @@
   "confirm_eyebrow": {
     "message": "ЛОКАЛЬНОЕ ПОДТВЕРЖДЕНИЕ"
   },
+  "confirm_review_title": { "message": "Проверьте запрос перед решением" },
+  "confirm_requester": { "message": "Кто просит" },
+  "confirm_requester_aiworker": { "message": "ИИ-сотрудник AI Worker в текущем сеансе" },
+  "confirm_requester_support": { "message": "Администратор поддержки AI Worker" },
+  "confirm_change": { "message": "Что изменится" },
+  "confirm_allow_action": { "message": "Разрешить это действие" },
+  "confirm_owner_gate_warning": { "message": "Сайт и ИИ не могут подтвердить действие вместо вас. Разрешение действует только один раз." },
+  "confirm_control": { "message": "элемент сайта" },
+  "confirm_file": { "message": "выбранный файл" },
+  "confirm_do_click": { "message": "Нажать «$target$»", "placeholders": { "target": { "content": "$1" } } },
+  "confirm_do_fill": { "message": "Заполнить поле «$target$»", "placeholders": { "target": { "content": "$1" } } },
+  "confirm_do_fill_value": { "message": "Изменить поле «$target$» на «$value$»", "placeholders": { "target": { "content": "$1" }, "value": { "content": "$2" } } },
+  "confirm_do_select": { "message": "Выбрать значение в поле «$target$»", "placeholders": { "target": { "content": "$1" } } },
+  "confirm_do_select_value": { "message": "Выбрать «$value$» в поле «$target$»", "placeholders": { "value": { "content": "$1" }, "target": { "content": "$2" } } },
+  "confirm_do_keypress": { "message": "Нажать клавишу «$key$» в «$target$»", "placeholders": { "key": { "content": "$1" }, "target": { "content": "$2" } } },
+  "confirm_do_upload": { "message": "Добавить файл «$file$» в «$target$»", "placeholders": { "file": { "content": "$1" }, "target": { "content": "$2" } } },
+  "confirm_action_aiworker": { "message": "Действие ИИ-сотрудника AI Worker" },
+  "confirm_password_mode": { "message": "Способ пароля" },
+  "confirm_mode_preset": { "message": "заранее заданный пароль" },
+  "confirm_mode_unique": { "message": "уникальный пароль для этого сайта" },
+  "confirm_change_close": { "message": "Закроются только указанные вкладки AI Worker." },
+  "confirm_change_secret_transfer": { "message": "Секрет будет сохранён в AI Worker в зашифрованном виде." },
+  "confirm_change_password_generate": { "message": "Поле пароля будет заполнено, а новая запись сохранена в локальном хранилище расширения." },
+  "confirm_change_password_fill": { "message": "Пароль будет передан в поле сайта после подтверждения." },
+  "confirm_change_post": { "message": "После разрешения сайт получит отправленную форму." },
+  "confirm_change_click": { "message": "Сайт выполнит действие выбранного элемента." },
+  "confirm_change_field": { "message": "Изменится выбранное поле." },
+  "confirm_change_upload": { "message": "Файл будет добавлен в форму на странице." },
+  "confirm_change_keypress": { "message": "Страница получит эту клавишу." },
+  "confirm_change_default": { "message": "ИИ-сотрудник выполнит указанное выше действие на сайте." },
+  "confirm_expiry_under_minute": { "message": "Осталось меньше минуты на решение." },
+  "confirm_expiry_minute": { "message": "Осталась примерно одна минута." },
+  "confirm_expiry_minutes_few": { "message": "Осталось примерно $minutes$ минуты.", "placeholders": { "minutes": { "content": "$1" } } },
+  "confirm_expiry_minutes_many": { "message": "Осталось примерно $minutes$ минут.", "placeholders": { "minutes": { "content": "$1" } } },
   "confirm_loading": {
     "message": "Проверяем запрос…"
   },
@@ -21,7 +55,7 @@
     "message": "Сайт"
   },
   "confirm_origin_frame": {
-    "message": "Источник поля"
+    "message": "Внутри страницы:"
   },
   "confirm_action": {
     "message": "Действие"
@@ -38,6 +72,10 @@
   "confirm_password_submit": {
     "message": "Подтвердить и заполнить"
   },
+  "confirm_secret_transfer_title": { "message": "Перенести секрет в AI Worker?" },
+  "confirm_secret_transfer_warning": { "message": "Переносится только после вашего подтверждения. Значение отправится прямо в AI Worker и будет сохранено зашифрованным; ИИ его не видит. Секрет не попадёт в MCP, журналы и ответы." },
+  "confirm_secret_transfer_action": { "message": "Передать секрет в AI Worker без показа ИИ" },
+  "confirm_secret_transfer_submit": { "message": "Подтвердить перенос секрета" },
   "confirm_close_submit": {
     "message": "Подтвердить закрытие вкладок"
   },
@@ -243,8 +281,12 @@
   "pair_status_running_account": {
     "message": "Выполняется задание «$name$» аккаунта «$account$»",
     "placeholders": {
-      "name": { "content": "$1" },
-      "account": { "content": "$2" }
+      "name": {
+        "content": "$1"
+      },
+      "account": {
+        "content": "$2"
+      }
     }
   },
   "pair_device_name": {
@@ -256,7 +298,7 @@
     }
   },
   "pair_code_label": {
-    "message": "Код из панели"
+    "message": "Код подключения"
   },
   "pair_install_button": {
     "message": "Подключить"
@@ -271,7 +313,10 @@
     "message": "Подключить по коду"
   },
   "pair_panel_link": {
-    "message": "Панель AI Worker → Задания ИИ-сотрудникам → Браузеры → Подключить браузер"
+    "message": "Открыть браузеры в панели AI Worker"
+  },
+  "mcp_panel_link": {
+    "message": "Открыть настройки этого браузера в панели"
   },
   "pair_code_once": {
     "message": "Код одноразовый — после подключения он больше не нужен."
@@ -293,6 +338,226 @@
   },
   "pair_forget_error": {
     "message": "Не удалось подтвердить отключение. Подключение сохранено; попробуйте ещё раз при связи с сервером."
+  },
+  "pairings_heading": {
+    "message": "Подключения"
+  },
+  "pairing_loading": {
+    "message": "Загрузка"
+  },
+  "pair_disconnect": {
+    "message": "Отключить"
+  },
+  "pair_disconnect_confirm": {
+    "message": "Браузер перестанет получать задания. Подключить снова можно новым кодом."
+  },
+  "cancel": {
+    "message": "Отмена"
+  },
+  "pairing_aiw": {
+    "message": "AI Worker"
+  },
+  "pairing_aiw_account": {
+    "message": "AI Worker — $account$",
+    "placeholders": {
+      "account": {
+        "content": "$1"
+      }
+    }
+  },
+  "pairing_gloap": {
+    "message": "Gloap — ИИ-инспектор"
+  },
+  "pairing_gloap_label": {
+    "message": "Gloap — ИИ-инспектор $label$",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "pairing_disconnected": {
+    "message": "Не подключено"
+  },
+  "pairing_working": {
+    "message": "Выполняется задание"
+  },
+  "pairing_connected": {
+    "message": "Подключено"
+  },
+  "pairing_error": {
+    "message": "Нет связи"
+  },
+  "gloap_busy": {
+    "message": "Выполняется задание ИИ-инспектора"
+  },
+  "gloap_last_job": {
+    "message": "Последняя задача: $source$ · $kind$ · $status$ · $at$",
+    "placeholders": {
+      "source": {
+        "content": "$1"
+      },
+      "kind": {
+        "content": "$2"
+      },
+      "status": {
+        "content": "$3"
+      },
+      "at": {
+        "content": "$4"
+      }
+    }
+  },
+  "gloap_error_label": {
+    "message": "Ошибка Gloap"
+  },
+  "gloap_permission_text": {
+    "message": "Для задания Gloap нужен доступ к сайту: $hosts$",
+    "placeholders": {
+      "hosts": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_host_pending_badge": {
+    "message": "Gloap просит доступ"
+  },
+  "gloap_host_request": {
+    "message": "Gloap просит доступ к сайту $host$ — источник: $source$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      },
+      "source": {
+        "content": "$2"
+      }
+    }
+  },
+  "gloap_host_approve": {
+    "message": "Разрешить"
+  },
+  "gloap_host_deny": {
+    "message": "Отклонить"
+  },
+  "gloap_host_action_error": {
+    "message": "Не удалось сохранить решение."
+  },
+  "gloap_host_policy_heading": {
+    "message": "Доступ к сайтам для подключения $pairing$",
+    "placeholders": {
+      "pairing": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_host_pending_heading": {
+    "message": "Ожидают вашего решения"
+  },
+  "gloap_host_no_pending": {
+    "message": "Нет запросов на доступ."
+  },
+  "gloap_host_approved_heading": {
+    "message": "Разрешённые сайты"
+  },
+  "gloap_host_no_approved": {
+    "message": "Пока нет разрешённых сайтов."
+  },
+  "gloap_host_remove": {
+    "message": "Убрать"
+  },
+  "gloap_host_denied_heading": {
+    "message": "Отклонённые сайты"
+  },
+  "gloap_host_no_denied": {
+    "message": "Нет отклонённых сайтов."
+  },
+  "gloap_host_allow_denied": {
+    "message": "Разрешить"
+  },
+  "gloap_manage_hosts": {
+    "message": "Управлять сайтами в настройках"
+  },
+  "gloap_allow_site": {
+    "message": "Разрешить доступ ко всем сайтам"
+  },
+  "gloap_code_label": {
+    "message": "Одноразовый код из кабинета Gloap (действует 15 минут)"
+  },
+  "gloap_code_expired": {
+    "message": "Код истёк. Запросите новый код в кабинете Gloap."
+  },
+  "gloap_cabinet_link": {
+    "message": "Кабинет ИИ-инспектора Gloap"
+  },
+  "gloap_pair_button": {
+    "message": "Подключить Gloap"
+  },
+  "gloap_pair_prepare": {
+    "message": "Проверить код"
+  },
+  "gloap_pair_checking": {
+    "message": "Проверяем код…"
+  },
+  "gloap_pair_confirm": {
+    "message": "Подключить"
+  },
+  "gloap_pair_confirming": {
+    "message": "Подключение…"
+  },
+  "gloap_pair_cancel": {
+    "message": "Отмена"
+  },
+  "gloap_pair_cancel_error": {
+    "message": "Не удалось отменить подключение."
+  },
+  "gloap_pair_hosts_intro": {
+    "message": "Gloap — ИИ-инспектор $label$ будет работать на сайтах:",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_pair_hosts_intro_empty": {
+    "message": "Gloap — ИИ-инспектор $label$ пока не получил список сайтов.",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_pair_hosts_intro_no_label": {
+    "message": "Gloap — ИИ-инспектор будет работать на сайтах:"
+  },
+  "gloap_pair_hosts_intro_empty_no_label": {
+    "message": "Gloap — ИИ-инспектор пока не получил список сайтов."
+  },
+  "gloap_pair_approved_heading": {
+    "message": "Подключённые сайты Gloap"
+  },
+  "gloap_pair_host_denied": {
+    "message": "запрещено для Gloap"
+  },
+  "gloap_pair_host_fallback": {
+    "message": "Для сайтов вне списка расширение запросит разрешение при первом задании."
+  },
+  "gloap_pair_permissions_denied": {
+    "message": "Разрешите доступ к перечисленным сайтам в диалоге браузера, чтобы подключить Gloap."
+  },
+  "gloap_code_required": {
+    "message": "Введите одноразовый код Gloap."
+  },
+  "gloap_pairing": {
+    "message": "Подключение…"
+  },
+  "gloap_pair_error": {
+    "message": "Не удалось подключить Gloap."
+  },
+  "gloap_disconnect": {
+    "message": "Отключить Gloap"
+  },
+  "gloap_unpair_error": {
+    "message": "Не удалось отключить Gloap."
   },
   "vault_heading": {
     "message": "Хранилище паролей"
@@ -335,7 +600,11 @@
   },
   "self_update_notice": {
     "message": "Доступна версия $version$ — перезагрузится, когда закончатся задания",
-    "placeholders": { "version": { "content": "$1" } }
+    "placeholders": {
+      "version": {
+        "content": "$1"
+      }
+    }
   },
   "owner_handoff_help": {
     "message": "Заполните форму и отправьте её сами. AI Worker не нажимает кнопку отправки и не проходит CAPTCHA."
@@ -345,5 +614,233 @@
   },
   "owner_handoff_skip": {
     "message": "Пропустить"
-  }
+  },
+  "chat_open_button": {
+    "message": "Чат"
+  },
+  "chat_open_error": {
+    "message": "Не удалось открыть чат"
+  },
+  "chat_panel_title": { "message": "AI Worker — Чат" },
+  "chat_panel_label": { "message": "Чат с ИИ" },
+  "chat_nav_chat": { "message": "Чат" },
+  "chat_nav_inspector": { "message": "Инспектор" },
+  "chat_connection_loading": { "message": "Загрузка…" },
+  "chat_connection_connected": { "message": "Подключено к серверу" },
+  "chat_connection_unpaired": { "message": "Браузер не подключён к аккаунту AI Worker" },
+  "chat_connection_connecting": { "message": "Подключение к серверу…" },
+  "chat_connection_offline": { "message": "Нет связи с сервером" },
+  "chat_state_load_error": { "message": "Не удалось загрузить состояние чата. Проверьте подключение и повторите попытку." },
+  "chat_error_heading": { "message": "Не удалось связаться с AI Worker" },
+  "chat_reconnect_extension": { "message": "Расширение не подключено к аккаунту. Подключите его в настройках AI Worker и повторите запрос." },
+  "chat_retry": { "message": "Повторить" },
+  "chat_persona_label": { "message": "Кому поручить" },
+  "chat_messages_label": { "message": "История чата" },
+  "chat_input_placeholder": { "message": "Напишите или надиктуйте задачу…" },
+  "chat_input_label": { "message": "Сообщение" },
+  "chat_mic_button": { "message": "Записать голосовое сообщение" },
+  "handover_owner_turn_heading": { "message": "Нужно ваше действие" },
+  "handover_show_field": { "message": "Показать поле" },
+  "handover_attach_file": { "message": "Файл" },
+  "handover_screenshot": { "message": "Снимок вкладки" },
+  "handover_screenshot_area": { "message": "Снимок области" },
+  "handover_element_label": { "message": "Элемент" },
+  "handover_pick_element": { "message": "Выбрать поле" },
+  "handover_cancel_pick": { "message": "Отменить выбор" },
+  "handover_picker_hint": { "message": "Наведите курсор и нажмите на поле. Щелчок останется только в инспекторе." },
+  "handover_secret_element": { "message": "Секретное поле не добавлено: его значение нельзя передавать в чат." },
+  "handover_page_only_secret": { "message": "Введите код в поле на странице. Не отправляйте его в чат." },
+  "handover_sensitive_text": { "message": "Сообщение содержит пароль, платёжные данные или код. Введите эти данные только на странице." },
+  "handover_sending": { "message": "Отправляю в диалог переданной вкладки…" },
+  "handover_progress_doing": { "message": "Делаю" },
+  "handover_progress_waiting_owner": { "message": "Жду вас" },
+  "handover_progress_saved": { "message": "Сохранено" },
+  "handover_copy": { "message": "Скопировать" },
+  "handover_copied": { "message": "Скопировано" },
+  "handover_comment_placeholder": { "message": "Комментарий к полю" },
+  "handover_remove": { "message": "Убрать" },
+  "handover_screenshot_ready": { "message": "Снимок добавлен. Поля формы скрыты." },
+  "handover_copy_failed": { "message": "Не удалось скопировать значение." },
+  "handover_value": { "message": "Значение" },
+  "handover_file_limit": { "message": "Выберите не больше пяти файлов по 4 МБ (всего до 12 МБ)." },
+  "handover_field_missing": { "message": "Поле не найдено после обновления страницы. Выберите его заново." },
+  "handover_field_show_failed": { "message": "Не удалось показать поле на странице." },
+  "handover_screenshot_failed": { "message": "Не удалось безопасно сделать снимок вкладки." },
+  "handover_picker_failed": { "message": "Не удалось выбрать элемент на этой странице." },
+  "handover_elements_limit": { "message": "Можно выбрать не больше восьми элементов." },
+  "handover_owner_turn_expired": { "message": "Этот запрос уже завершён или истёк." },
+  "handover_notification_title": { "message": "Ответ по переданной вкладке" },
+  "handover_notification_new": { "message": "Новое сообщение от ИИ" },
+  "chat_send_button": { "message": "Отправить" },
+  "chat_transfer_button": { "message": "Передать вкладку" },
+  "chat_duration_10": { "message": "10 мин" },
+  "chat_duration_30": { "message": "30 мин" },
+  "chat_duration_60": { "message": "1 ч" },
+  "chat_duration_120": { "message": "2 ч" },
+  "chat_duration_240": { "message": "4 ч" },
+  "chat_duration_1440": { "message": "24 ч" },
+  "chat_pending_confirmation": { "message": "ИИ подготовил изменения. Проверьте содержание переписки и подтвердите их здесь." },
+  "chat_apply": { "message": "Подтвердить и применить" },
+  "chat_discard": { "message": "Отклонить" },
+  "chat_execute_plan": { "message": "Выполнить" },
+  "chat_confirm_submit": { "message": "Отправить форму?" },
+  "chat_cancel_plan": { "message": "Отмена" },
+  "chat_save_site_template": { "message": "Сохранить как шаблон для этого сайта" },
+  "chat_wrong_answer": { "message": "Ответ неверный" },
+  "chat_wrong_sent": { "message": "Передано разработчикам" },
+  "chat_followup_yes": { "message": "Да" },
+  "chat_followup_no": { "message": "Нет" },
+  "chat_wrong_limited": { "message": "Лимит отправки достигнут" },
+  "chat_privacy": { "message": "Не отправляйте пароли, данные карт или одноразовые коды." },
+  "chat_status_unpaired": { "message": "Подключите расширение к аккаунту AI Worker" },
+  "chat_status_handover_pending": { "message": "Вкладка передана и ожидает подключения ИИ" },
+  "chat_status_active": { "message": "ИИ управляет этой вкладкой" },
+  "chat_status_detached": { "message": "ИИ сейчас не управляет вкладкой" },
+  "chat_return_tab": { "message": "Вернуть вкладку" },
+  "chat_return_done": { "message": "Передача вкладки отменена." },
+  "chat_detach_ai": { "message": "Отключить ИИ" },
+  "chat_detach_done": { "message": "ИИ отключён от вкладки." },
+  "chat_sending": { "message": "Отправляю сообщение…" },
+  "chat_processing": { "message": "Обрабатываю подтверждение…" },
+  "chat_transfer_done": { "message": "Вкладка передана. Вы можете продолжить задачу в чате." },
+  "chat_recording": { "message": "Запись… Нажмите ещё раз, чтобы распознать речь." },
+  "chat_transcript_ready": { "message": "Текст распознан. Проверьте его и отправьте." },
+  "chat_audio_too_large": { "message": "Запись слишком большая. Запишите короткое сообщение." },
+  "chat_voice_unavailable": { "message": "Для голосового ввода разрешите доступ к микрофону." },
+  "prof_title": {
+    "message": "AI Worker — Проф. режим"
+  },
+  "prof_pick_button": {
+    "message": "Выбрать элемент"
+  },
+  "prof_pick_cancel": {
+    "message": "Отменить выбор"
+  },
+  "prof_pick_hint": {
+    "message": "Наведите курсор и нажмите на элемент страницы. Этот щелчок не будет передан сайту."
+  },
+  "prof_pick_error": {
+    "message": "Не удалось выбрать элемент на этой странице"
+  },
+  "prof_selector": {
+    "message": "Рекомендуемый селектор"
+  },
+  "prof_copy_selector": {
+    "message": "Копировать селектор"
+  },
+  "prof_step_example": {
+    "message": "Пример шага"
+  },
+  "prof_copy_step": {
+    "message": "Копировать JSON шага"
+  },
+  "prof_tag": {
+    "message": "Тег"
+  },
+  "prof_role": {
+    "message": "Роль"
+  },
+  "prof_role_value_button": {
+    "message": "кнопка"
+  },
+  "prof_role_value_link": {
+    "message": "ссылка"
+  },
+  "prof_role_value_textbox": {
+    "message": "поле ввода"
+  },
+  "prof_role_value_combobox": {
+    "message": "список выбора"
+  },
+  "prof_role_value_listbox": {
+    "message": "список"
+  },
+  "prof_role_value_checkbox": {
+    "message": "флажок"
+  },
+  "prof_role_value_radio": {
+    "message": "переключатель"
+  },
+  "prof_role_value_switch": {
+    "message": "переключатель"
+  },
+  "prof_role_value_heading": {
+    "message": "заголовок"
+  },
+  "prof_role_value_paragraph": {
+    "message": "абзац"
+  },
+  "prof_name": {
+    "message": "Имя"
+  },
+  "prof_type": {
+    "message": "Тип"
+  },
+  "prof_current_value": {
+    "message": "Текущее значение"
+  },
+  "prof_secret": {
+    "message": "Секретное поле существует; значение скрыто"
+  },
+  "prof_secret_name": {
+    "message": "Секретное поле"
+  },
+  "prof_matches": {
+    "message": "Совпадений по селектору: $count$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "prof_unique": {
+    "message": "Селектор уникален"
+  },
+  "prof_not_unique": {
+    "message": "Селектор не уникален"
+  },
+  "prof_ambiguous_basis": {
+    "message": "По исходной подписи найдено элементов: $count$; указан точный CSS-путь",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "prof_copied": {
+    "message": "Скопировано"
+  },
+  "prof_copy_failed": {
+    "message": "Не удалось скопировать"
+  },
+  "prof_no_active_tab": {
+    "message": "Нет активной вкладки сайта"
+  },
+  "prof_unsupported_page": {
+    "message": "Выбор доступен только на обычной странице сайта"
+  },
+  "pair_unified_hint": {
+    "message": "Введите код подключения из kra.name или Gloap — сервис определится автоматически."
+  },
+  "pair_unified_code_label": {
+    "message": "Код подключения"
+  },
+  "pair_code_invalid": {
+    "message": "Неверный формат кода. Проверьте код подключения."
+  },
+  "pair_code_rejected": {
+    "message": "Код не принят. Проверьте его и запросите новый."
+  },
+  "task_panel_heading": { "message": "Нужно ваше действие" },
+  "task_done": { "message": "Готово" },
+  "task_not_ok": { "message": "Не получается" },
+  "task_answer_label": { "message": "Ответ для задания" },
+  "task_privacy": { "message": "Не отправляйте сюда пароли, данные карт или коды — введите их только на странице." },
+  "task_continue_default": { "message": "Завершите действие на странице задания." },
+  "task_element_prefix": { "message": "Элемент на странице:" },
+  "task_enter_answer": { "message": "Введите ответ в поле выше." },
+  "task_choose_option": { "message": "Выберите один из предложенных вариантов." },
+  "task_answer_failed": { "message": "Не удалось передать ответ." },
+  "task_not_ok_sent": { "message": "Задание вернёт этот шаг к настройке ошибки." },
+  "task_answer_sent": { "message": "Ответ передан заданию." }
 }
