@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Worker — Проф. режим</title>
+  <link rel="stylesheet" href="prof-inspector.css">
+</head>
+<body>
+  <main class="wrap">
+    <nav aria-label="Разделы расширения"><button id="chat-tab" type="button">Чат</button></nav>
+    <header>
+      <h1 data-i18n="prof_title">AI Worker — Проф. режим</h1>
+      <p data-i18n="prof_pick_hint">Наведите курсор и нажмите на элемент страницы. Этот щелчок не будет передан сайту.</p>
+      <button id="choose" class="primary" type="button" data-i18n="prof_pick_button">Выбрать элемент</button>
+      <p id="status" role="status" aria-live="polite"></p>
+    </header>
+    <section id="result" hidden>
+      <h2 data-i18n="prof_selector">Рекомендуемый селектор</h2>
+      <pre id="selector"></pre>
+      <p id="matches"></p>
+      <p id="ambiguity" hidden></p>
+      <button id="copy-selector" type="button" data-i18n="prof_copy_selector">Копировать селектор</button>
+      <dl>
+        <div><dt data-i18n="prof_tag">Тег</dt><dd id="tag"></dd></div>
+        <div><dt data-i18n="prof_role">Роль</dt><dd id="role"></dd></div>
+        <div><dt data-i18n="prof_name">Имя</dt><dd id="name"></dd></div>
+        <div><dt data-i18n="prof_type">Тип</dt><dd id="type"></dd></div>
+        <div><dt data-i18n="prof_current_value">Текущее значение</dt><dd id="value"></dd></div>
+      </dl>
+      <h2 data-i18n="prof_step_example">Пример шага</h2>
+      <pre id="step"></pre>
+      <button id="copy-step" type="button" data-i18n="prof_copy_step">Копировать JSON шага</button>
+    </section>
+  </main>
+  <script type="module" src="prof-inspector.mjs"></script>
+</body>
+</html>

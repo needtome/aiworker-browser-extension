@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="chat_panel_title">AI Worker — Чат</title>
+  <link rel="stylesheet" href="chat.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><strong>AI Worker</strong><span data-i18n="chat_panel_label">Чат с ИИ</span></div>
+    <nav aria-label="Разделы расширения"><button id="chat-tab" class="selected" type="button" data-i18n="chat_nav_chat">Чат</button><button id="inspector-tab" type="button" data-i18n="chat_nav_inspector">Инспектор</button></nav>
+  </header>
+  <main>
+    <section id="task-panel" class="pending" hidden aria-live="polite">
+      <h2 id="task-panel-heading" data-i18n="task_panel_heading">Нужно ваше действие</h2>
+      <p id="task-instruction"></p>
+      <p id="task-highlight" class="privacy" hidden></p>
+      <div id="task-options"></div>
+      <form id="task-answer-form"><input id="task-answer" maxlength="1000" autocomplete="off" aria-label="Ответ для задания" data-i18n-aria="task_answer_label" hidden><button id="task-done" class="primary" type="button" data-i18n="task_done">Готово</button><button id="task-not-ok" type="button" data-i18n="task_not_ok">Не получается</button></form>
+      <section id="task-messages" class="messages" aria-live="polite" aria-label="Сообщения по заданию"></section>
+      <p id="task-privacy" class="privacy" data-i18n="task_privacy">Не отправляйте сюда пароли, данные карт или коды — введите их только на странице.</p>
+    </section>
+    <section id="mcp-owner-turn" class="pending owner-turn" hidden aria-live="polite">
+      <h2 data-i18n="handover_owner_turn_heading">Нужно ваше действие</h2>
+      <p id="mcp-owner-turn-text"></p>
+      <button id="mcp-owner-turn-show" type="button" data-i18n="handover_show_field">Показать поле</button>
+      <div class="owner-turn-actions"><button id="mcp-owner-turn-done" class="primary" type="button" data-i18n="task_done">Готово</button><button id="mcp-owner-turn-failed" type="button" data-i18n="task_not_ok">Не получается</button></div>
+    </section>
+    <section class="connection" aria-live="polite"><span id="connection-label" data-i18n="chat_connection_loading">Загрузка…</span><div class="handover-controls"><select id="duration" aria-label="Срок передачи"><option value="10" data-i18n="chat_duration_10">10 мин</option><option value="30" selected data-i18n="chat_duration_30">30 мин</option><option value="60" data-i18n="chat_duration_60">1 ч</option><option value="120" data-i18n="chat_duration_120">2 ч</option><option value="240" data-i18n="chat_duration_240">4 ч</option><option value="1440" data-i18n="chat_duration_1440">24 ч</option></select><button id="handover" type="button" data-i18n="chat_transfer_button">Передать вкладку</button><button id="return-tab" type="button" data-i18n="chat_return_tab" hidden>Вернуть вкладку</button></div></section>
+    <div id="persona-control"><label class="persona-label" for="persona" data-i18n="chat_persona_label">Кому поручить</label><select id="persona" aria-label="Кому поручить"></select></div>
+    <section id="messages" class="messages" aria-live="polite" aria-label="История чата" data-i18n-aria="chat_messages_label"></section>
+    <section id="handover-chat" class="messages handover-messages" aria-live="polite" aria-label="Диалог по переданной вкладке" hidden></section>
+    <section id="pending" class="pending" hidden><p id="pending-text" data-i18n="chat_pending_confirmation"></p><button id="apply" class="primary" type="button" data-i18n="chat_apply">Подтвердить и применить</button><button id="discard" type="button" data-i18n="chat_discard">Отклонить</button></section>
+    <form id="composer">
+      <textarea id="input" maxlength="4000" placeholder="Напишите или надиктуйте задачу…" aria-label="Сообщение" data-i18n-placeholder="chat_input_placeholder" data-i18n-aria="chat_input_label"></textarea>
+      <div id="selected-elements" class="selected-elements" hidden></div>
+      <div id="attachment-previews" class="attachment-previews" hidden></div>
+      <input id="file-input" type="file" multiple hidden>
+      <div class="composer-actions"><div class="composer-tools"><button id="mic" type="button" aria-label="Записать голосовое сообщение" data-i18n-aria="chat_mic_button">🎙</button><div id="handover-tools"><button id="attach-file" type="button" data-i18n="handover_attach_file">Файл</button><button id="take-screenshot" type="button" data-i18n="handover_screenshot">Снимок вкладки</button><button id="pick-element" type="button" data-i18n="handover_pick_element">Выбрать поле</button></div></div><button id="send" class="primary" type="submit" data-i18n="chat_send_button">Отправить</button></div>
+    </form>
+    <section id="connection-error" class="connection-error" role="alert" aria-live="assertive" hidden><span class="error-icon" aria-hidden="true">!</span><div class="error-content"><strong data-i18n="chat_error_heading">Не удалось связаться с AI Worker</strong><p id="connection-error-text"></p><button id="connection-error-retry" type="button" data-i18n="chat_retry">Повторить</button></div></section>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p class="privacy" data-i18n="chat_privacy">Не отправляйте пароли, данные карт или одноразовые коды.</p>
+  </main>
+  <script type="module" src="chat.mjs"></script>
+</body>
+</html>

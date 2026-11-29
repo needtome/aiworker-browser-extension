@@ -46,8 +46,29 @@ export function getPath(vars, path) {
   return `${path || ""}`.split(".").reduce((v, k) => (v == null ? undefined : v[k]), vars);
 }
 // {{x}}, and filters: {{x|url}} (for an address), {{list|count}}, {{x|json}}, {{x|lower}}, {{x|upper}}, {{x|trim}}
+const PLACEHOLDER = /\{\{\s*([a-zA-Z_][\w.]*)\s*(?:\|\s*(url|count|json|lower|upper|trim)\s*)?\}\}/g;
+/** JSON of a value with every string well-formed (see wellFormed). */
+export const jsonText = (v) => {
+  const normalize = (x, seen = new WeakMap()) => {
+    if (typeof x === "string") return wellFormed(x);
+    if (!x || typeof x !== "object") return x;
+    if (typeof x.toJSON === "function") return normalize(x.toJSON(), seen);
+    if (seen.has(x)) return seen.get(x);
+    if (Array.isArray(x)) {
+      const out = []; seen.set(x, out);
+      for (const item of x) out.push(normalize(item, seen));
+      return out;
+    }
+    const out = {}; seen.set(x, out);
+    for (const [key, item] of Object.entries(x)) Object.defineProperty(out, wellFormed(key), {
+      value: normalize(item, seen), enumerable: true, configurable: true, writable: true,
+    });
+    return out;
+  };
+  return JSON.stringify(normalize(v ?? null));
+};   /* wellFormed: below, «the body of a request to the core» */
 export function template(value, vars, esc = (t) => t) {
-  return `${value ?? ""}`.replace(/\{\{\s*([a-zA-Z_][\w.]*)\s*(?:\|\s*(url|count|json|lower|upper|trim)\s*)?\}\}/g, (_, p, f) => {
+  return `${value ?? ""}`.replace(PLACEHOLDER, (_, p, f) => {
     const v = getPath(vars, p);
     if (v == null || v === "") {
       const account = p.match(/^account\.([A-Za-z0-9_]{1,64})$/);
@@ -58,22 +79,44 @@ export function template(value, vars, esc = (t) => t) {
       if (["company.name", "company.site", "company.email", "owner.name", "owner.email"].includes(p)) throw new Error(`нет данных профиля для переменной ${p} — заполните профиль компании`);
     }
     if (f === "count") return `${Array.isArray(v) ? v.length : (v && typeof v === "object" ? Object.keys(v).length : (v == null || v === "" ? 0 : 1))}`;
-    const t = v == null ? "" : (typeof v === "object" ? JSON.stringify(v) : `${v}`);
-    return esc(f === "url" ? encodeURIComponent(t) : f === "json" ? JSON.stringify(v ?? null) : f === "lower" ? t.toLowerCase() : f === "upper" ? t.toUpperCase() : f === "trim" ? t.trim() : t, f);
+    const t = v == null ? "" : (typeof v === "object" ? jsonText(v) : `${v}`);
+    return esc(f === "url" ? encodeURIComponent(t) : f === "json" ? jsonText(v) : f === "lower" ? t.toLowerCase() : f === "upper" ? t.toUpperCase() : f === "trim" ? t.trim() : t, f);
   });
 }
 /** A value put into a JSON body of «Запрос к API»: a string inside its quotes is escaped, {{x|json}} goes in as JSON. */
-export const escapeJsonString = (t, f) => (f === "json" ? t : JSON.stringify(`${t}`).slice(1, -1));
+export const escapeJsonString = (t, f) => (f === "json" ? t : JSON.stringify(wellFormed(`${t}`)).slice(1, -1));
+/**
+ * The body of «Запрос к API» as JSON: a value inside "…" is escaped as a string, a list or an object put outside quotes
+ * («"links":{{page.links}}») goes in as JSON — escaped as a string it made «[{\"href\"…» and Gloap refused the body with
+ * 400 rest_invalid_json on every page with links (R27433, 19.11.2026); an empty list «[]» had hidden it.
+ */
+export function templateJsonBody(value, vars) {
+  const src = `${value ?? ""}`; let out = "", last = 0, inString = false, scanned = 0;
+  for (const m of src.matchAll(PLACEHOLDER)) {
+    for (let i = scanned; i < m.index; i++) { const c = src[i]; if (inString && c === "\\") { i++; continue; } if (c === '"') inString = !inString; }
+    scanned = m.index + m[0].length;
+    const v = getPath(vars, m[1]);
+    out += src.slice(last, m.index) + (!inString && !m[2] && v && typeof v === "object" ? jsonText(v) : template(m[0], vars, escapeJsonString));
+    last = scanned;
+  }
+  return out + src.slice(last);
+}
 export const escapeHtml = (t) => `${t}`.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-/** «Вычислить»: numbers, variables and + - * / ( ) only — never code. */
+/** «Вычислить»: numbers, variables, + - * / ( ) and ceil() only — never code. */
 export function calc(expr, vars) {
   const e = template(expr, vars).replace(/,/g, ".");
-  if (!/^[\d\s+\-*/().]+$/.test(e)) throw new Error(`в выражении «${e.slice(0, 60)}» не только числа`);
-  const tokens = e.match(/\d+(?:\.\d+)?|[-+*/()]/g) || []; let i = 0;
-  const num = () => { const t = tokens[i++]; if (t === "(") { const v = sum(); i++; return v; } if (t === "-") return -num(); return Number(t); };
+  if (!/^[\d\s+\-*/().a-z_]+$/i.test(e)) throw new Error(`в выражении «${e.slice(0, 60)}» не только числа`);
+  const tokens = e.match(/ceil|\d+(?:\.\d+)?|[-+*/()]/gi) || []; let i = 0;
+  const num = () => {
+    const t = tokens[i++];
+    if (t === "ceil") { if (tokens[i++] !== "(") throw new Error("неверный вызов ceil()"); const v = sum(); if (tokens[i++] !== ")") throw new Error("неверный вызов ceil()"); return Math.ceil(v); }
+    if (t === "(") { const v = sum(); if (tokens[i++] !== ")") throw new Error("неверная скобка"); return v; }
+    if (t === "-") return -num();
+    return Number(t);
+  };
   const prod = () => { let v = num(); while (tokens[i] === "*" || tokens[i] === "/") { const op = tokens[i++], r = num(); v = op === "*" ? v * r : v / r; } return v; };
   const sum = () => { let v = prod(); while (tokens[i] === "+" || tokens[i] === "-") { const op = tokens[i++], r = prod(); v = op === "+" ? v + r : v - r; } return v; };
-  const v = sum(); if (!Number.isFinite(v)) throw new Error("результат не число"); return Math.round(v * 1e6) / 1e6;
+  const v = sum(); if (i !== tokens.length) throw new Error("неверное арифметическое выражение"); if (!Number.isFinite(v)) throw new Error("результат не число"); return Math.round(v * 1e6) / 1e6;
 }
 /** «Разобрать дату»: 31.12.2026, 2026-12-31, «Dec 31, 2026» → 2026-12-31 (+ days). */
 export function parseDate(text, addDays = 0) {
@@ -112,7 +155,10 @@ export function condition(cond, vars) {
   if ("gte" in cond) return Number(v) >= Number(cond.gte);
   if ("lte" in cond) return Number(v) <= Number(cond.lte);
   if ("lt" in cond) return Number(v) < Number(cond.lt);
-  if ("contains" in cond) return `${v ?? ""}`.toLowerCase().includes(`${cond.contains}`.toLowerCase());
+  if ("contains" in cond) {
+    const normalize = (value) => `${value ?? ""}`.replace(/\s+/gu, " ").trim().toLowerCase();
+    return normalize(v).includes(normalize(cond.contains));
+  }
   return !!v && !(Array.isArray(v) && !v.length);
 }
 export function hostAllowed(url, domains) {
@@ -241,7 +287,9 @@ export function cutChars(s, n) {
 export const CORE_STRING_MAX = 100000;
 /** The JSON a runtime sends to the core: every string and key well-formed, strings cut to `cap` characters (0: never, a file's data). */
 export function coreJson(body, cap = CORE_STRING_MAX) {
-  return JSON.stringify(body ?? {}, (k, v) => {
+  return JSON.stringify(body ?? {}, function (k, v) {
+    // bytes are whole or worthless: a cut «…_base64» picture was refused by the core (422 invalid clean video cover)
+    if (typeof v === "string" && (/_base64$/.test(k) || (k === "base64" && this?.mime_type))) return v;
     if (typeof v === "string") { const s = wellFormed(v), t = cap ? cutChars(s, cap) : s; return t === s ? s : `${t}…`; }
     if (v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).some((x) => wellFormed(x) !== x)) return Object.fromEntries(Object.entries(v).map(([x, y]) => [wellFormed(x), y]));
     return v;
@@ -262,6 +310,20 @@ export function clipJson(v, max) {
   return walk(v);
 }
 export const keyOf = (row, key) => `${row?.[key] || row?.url || row?.id || row?.title || JSON.stringify(row).slice(0, 180)}`.slice(0, 190);
+
+const FACEBOOK_GROUP_ROUTES = new Set(["create", "discover", "feed", "groups_home", "joins", "search", "your_groups", "yours"]);
+
+/** Identity of a direct Facebook group URL. Keep the caller's original URL for navigation. */
+export function facebookGroupKey(raw) {
+  if (typeof raw !== "string") return "";
+  const match = /^https?:\/\/(?:(?:www|m|mbasic|web)\.)?facebook\.com\/groups\/((?:[a-z0-9._-]|%[0-9a-f]{2}){1,150})\/?(?:[?#].*)?$/i.exec(raw.trim());
+  if (!match) return "";
+  const group = match[1].replace(/%([0-9a-f]{2})/gi, (_, code) => String.fromCharCode(parseInt(code, 16))).toLowerCase();
+  // Encoded delimiters and non-group routes are outside this identity scheme. A slug and a numeric ID
+  // can refer to the same group, but only Facebook can establish that mapping.
+  if (!/^[a-z0-9._-]*[a-z0-9][a-z0-9._-]*$/.test(group) || FACEBOOK_GROUP_ROUTES.has(group)) return "";
+  return `https://www.facebook.com/groups/${group}`;
+}
 
 // ── RSS / Atom ──────────────────────────────────────────────────────────────
 const decodeXml = (v) => `${v ?? ""}`.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/<[^>]+>/g, " ")
@@ -287,6 +349,10 @@ export function parseFeed(xml) {
     // HTML escaped inside the text (&lt;p&gt; — jobs.dou.ua) comes out of decodeXml as tags: cleaned like a card's field
     const text = (v) => (/<\/?[a-z][^>]*>/i.test(v) ? stripHtml(v) : v);
     const row = { title: text(tag(b, "title")), url, description: text(tag(b, "description") || tag(b, "summary") || tag(b, "content")).slice(0, 6000), date: tag(b, "pubDate") || tag(b, "updated") || tag(b, "published"), category: tag(b, "category"), _source_complete: false };
+    // the item's own picture from <enclosure url> / <media:content url> / <media:thumbnail url>: a page's og:image may be the site
+    // logo while the feed carries the real photo (o-keto Pinterest, 09.11.2026)
+    const pic = (b.match(/<enclosure\b[^>]*\burl="([^"]+)"[^>]*type="image\//i) || b.match(/<media:(?:content|thumbnail)\b[^>]*\burl="([^"]+)"/i) || [])[1];
+    if (pic) row.image = decodeXml(pic);
     row.key = (feedKey(url) || tag(b, "guid") || row.title).slice(0, 190); // the same project whatever utm marks the feed adds
     return row;
   }).filter((r) => r.key);
@@ -332,6 +398,7 @@ const REDIRECT_HOSTS = [
   { host: /(^|\.)duckduckgo\.com$/i, path: /^\/l\/?$/, param: ["uddg"] },
   { host: /(^|\.)bing\.com$/i, path: /^\/ck\/a$/, param: ["u"] },
 ];
+const YT_HOSTS = /^((www|m|music)\.)?youtube\.com$/i;
 const TG_HOSTS = /^(www\.)?(t\.me|telegram\.me|telegram\.dog)$/i;
 
 /**
@@ -351,6 +418,13 @@ export function canonicalUrl(raw, depth = 0) {
     if (r.host.test(u.hostname) && r.path.test(u.pathname)) {
       for (const p of r.param) { const v = u.searchParams.get(p); if (v) return canonicalUrl(decodeURIComponent(v), depth + 1); }
     }
+  }
+  // a YouTube video is its id: search adds &pp=… (different per query and day) and &t=… — the same video came twice (11.11.2026)
+  if (YT_HOSTS.test(u.hostname) || /^(www\.)?youtu\.be$/i.test(u.hostname)) {
+    const id = /youtu\.be$/i.test(u.hostname) ? u.pathname.slice(1).split("/")[0]
+      : u.pathname === "/watch" ? (u.searchParams.get("v") || "")
+      : (u.pathname.match(/^\/(?:shorts|live|embed)\/([\w-]{6,})/) || [])[1] || "";
+    if (/^[\w-]{6,}$/.test(id)) return u.pathname.startsWith("/shorts/") ? `https://www.youtube.com/shorts/${id}` : `https://www.youtube.com/watch?v=${id}`;
   }
   if (TG_HOSTS.test(u.hostname)) {
     const path = u.pathname.replace(/^\/s\//, "/").replace(/\/+$/, "");

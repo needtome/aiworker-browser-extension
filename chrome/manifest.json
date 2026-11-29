@@ -3,8 +3,8 @@
   "default_locale": "ru",
   "name": "AI Worker — задания в браузере",
   "short_name": "AI Worker",
-  "version": "0.10.32",
-  "description": "Задания ИИ-сотрудника AI Worker в вашем браузере. Подключение: значок пазла → AI Worker → код из панели kra.name (Браузеры).",
+  "version": "0.10.182",
+  "description": "Чат с ИИ-сотрудником и задания AI Worker в вашем браузере. Подключайте каждый сервис своим кодом.",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon-16.png",
@@ -34,6 +34,15 @@
         "specialists-vault-bridge.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://kra.name/app/panel/browsers/connect*"
+      ],
+      "js": [
+        "browser-connect-bridge.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "background": {
@@ -46,21 +55,25 @@
     "scripting",
     "alarms",
     "notifications",
-    "activeTab"
+    "activeTab",
+    "sidePanel"
   ],
   "host_permissions": [
-    "https://kra.name/*"
+    "https://kra.name/*",
+    "https://gloap.net/wp-json/*",
+    "https://*/*",
+    "http://*/*",
+    "<all_urls>"
   ],
   "externally_connectable": {
+    "ids": [
+      "abkhmjhfphhpkfljnibbpbgnkifejafn"
+    ],
     "matches": [
       "https://kra.name/*"
     ]
   },
-  "optional_host_permissions": [
-    "https://*/*",
-    "http://*/*"
-  ],
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'"
+    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' data: blob:"
   }
 }

@@ -4,9 +4,10 @@
 //
 // Three records per run:
 //   intent — written right before a submitting step (a click on «Отправить», Enter, a POST marked submit), rewritten as done
-//            right after it; never sent by itself. One left «started» by a process that fell means the click may or may not
-//            have happened: on the next start it becomes a sent event «unknown» — the core never sends that element again by
-//            itself and asks the owner. One left «done» becomes «sent».
+//            right after it with what the step learned; never sent by itself. One left «started» by a process that fell means
+//            the click may or may not have happened: on the next start it becomes a sent event «unknown» — the core never
+//            sends that element again by itself and asks the owner. One left «done» becomes its recorded outcome: «sent» by
+//            default, «not_sent» for a refusal the site answered, «unknown» for an answer that does not say.
 //   sent   — «sent / not sent / unknown» of an element, POST /automation/{task}/sent as soon as it is known;
 //   report — the run's report, POST /automation/{task}/report.
 // The delivery is repeated with a growing pause until the core answers (the core takes a repeat once: run + seq, a receipt
@@ -38,7 +39,10 @@ export class Outbox {
     const ids = { intent: (seq) => `r${base.run_id}-i${seq}`, sent: (seq) => `r${base.run_id}-s${seq}`, report: () => (seg > 1 ? `r${base.run_id}-g${seg}-report` : `r${base.run_id}-report`) };
     return {
       intent: async ({ seq, key, op }) => { await this.store.put(ids.intent(seq), { type: "intent", ...base, seq, key: `${key ?? ""}`, op: op || "", state: "started", at: this.now() }); },
-      done: async ({ seq, key }) => { await this.store.put(ids.intent(seq), { type: "intent", ...base, seq, key: `${key ?? ""}`, state: "done", at: this.now() }); },
+      // outcome: what the step learned — a refused or ambiguous answer must not come back as «sent» after a restart
+      done: async ({ seq, key, outcome, published_text }) => { await this.store.put(ids.intent(seq), { type: "intent", ...base, seq, key: `${key ?? ""}`, state: "done",
+        ...(outcome && outcome !== "sent" ? { outcome: outcome === "not_sent" ? "not_sent" : "unknown" } : {}),
+        ...(!outcome && typeof published_text === "string" && published_text.trim() ? { published_text: published_text.slice(0, 2000) } : {}), at: this.now() }); },
       sent: async (entry) => {
         await this.store.put(ids.sent(entry.seq), { type: "sent", ...base, seq: entry.seq, body: sentBody(base, entry), tries: 0, next_at: 0, at: this.now() });
         await this.store.del(ids.intent(entry.seq)).catch(() => {});
@@ -55,13 +59,18 @@ export class Outbox {
 
   /**
    * At the start of the runtime, when none of its runs goes on: an intent left by the process that fell becomes its
-   * element's outcome — «sent» when the step was done, «unknown» when it was started and not known to have finished.
+   * element's outcome — the one recorded when the step was done («sent» unless the site refused or did not say),
+   * «unknown» when it was started and not known to have finished.
    */
   async recover() {
     for (const { id, rec } of await this.store.list()) {
       if (rec?.type !== "intent") continue;
-      const outcome = rec.state === "done" ? "sent" : "unknown";
-      const entry = { seq: rec.seq, key: rec.key, outcome, ok: outcome === "sent", error: outcome === "sent" ? "" : "исполнитель остановился во время отправки", ...(outcome === "unknown" ? { unknown: true } : {}) };
+      const outcome = rec.state !== "done" ? "unknown" : rec.outcome === "not_sent" ? "not_sent" : rec.outcome ? "unknown" : "sent";
+      const error = outcome === "sent" ? "" : rec.state !== "done" ? "исполнитель остановился во время отправки"
+        : outcome === "not_sent" ? "сайт отклонил отправку; исполнитель остановился до отчёта" : "исход отправки неизвестен; исполнитель остановился до отчёта";
+      const entry = { seq: rec.seq, key: rec.key, outcome, ok: outcome === "sent", error,
+        ...(outcome === "sent" && typeof rec.published_text === "string" && rec.published_text ? { detail: { published_text: rec.published_text.slice(0, 2000) } } : {}),
+        ...(outcome === "unknown" ? { unknown: true } : {}) };
       const sentId = `r${rec.run_id}-s${rec.seq}`;
       await this.store.put(sentId, { type: "sent", task_id: rec.task_id, run_id: rec.run_id, attempt: rec.attempt, seq: rec.seq, body: sentBody(rec, entry), tries: 0, next_at: 0, at: rec.at || this.now() });
       await this.store.del(id);
@@ -70,7 +79,12 @@ export class Outbox {
     return this.flush();
   }
 
-  /** Deliver what is due: per run its sent events in order, then its report; a report settles only its attempt/segment. */
+  /**
+   * Deliver what is due: per run its sent events in order, then its report. A sent event still in its backoff pause does not
+   * hold the report back and is not settled by it: the events sort before the report, so each keeps its own retries until
+   * the core takes it (a repeat is taken once, by run + seq). Only a duplicate report of the same attempt/segment met after
+   * a delivered or finally refused one in the same pass is dropped.
+   */
   flush() {
     if (this.flushing) { this.again = true; return this.flushing; }
     this.flushing = (async () => {
@@ -93,7 +107,7 @@ export class Outbox {
       try {
         await this.post(route, rec.body);
         await this.store.del(id);
-        // the report carries every outcome of the run: what is left of the run here (an event that has not got through) is settled
+        // a later report of this attempt/segment in the same pass is a duplicate; sent events already came before it
         if (rec.type === "report") settled.add(settlement);
       } catch (e) {
         const status = Number(e?.status) || 0;

@@ -5,6 +5,40 @@
   "confirm_eyebrow": {
     "message": "LOCAL CONFIRMATION"
   },
+  "confirm_review_title": { "message": "Review this request before deciding" },
+  "confirm_requester": { "message": "Who requested this" },
+  "confirm_requester_aiworker": { "message": "AI Worker assistant in the current session" },
+  "confirm_requester_support": { "message": "AI Worker support administrator" },
+  "confirm_change": { "message": "What will change" },
+  "confirm_allow_action": { "message": "Allow this action" },
+  "confirm_owner_gate_warning": { "message": "The site and AI cannot approve this for you. This approval applies once." },
+  "confirm_control": { "message": "page control" },
+  "confirm_file": { "message": "selected file" },
+  "confirm_do_click": { "message": "Click “$target$”", "placeholders": { "target": { "content": "$1" } } },
+  "confirm_do_fill": { "message": "Fill “$target$”", "placeholders": { "target": { "content": "$1" } } },
+  "confirm_do_fill_value": { "message": "Change “$target$” to “$value$”", "placeholders": { "target": { "content": "$1" }, "value": { "content": "$2" } } },
+  "confirm_do_select": { "message": "Choose a value in “$target$”", "placeholders": { "target": { "content": "$1" } } },
+  "confirm_do_select_value": { "message": "Select “$value$” in “$target$”", "placeholders": { "value": { "content": "$1" }, "target": { "content": "$2" } } },
+  "confirm_do_keypress": { "message": "Press “$key$” on “$target$”", "placeholders": { "key": { "content": "$1" }, "target": { "content": "$2" } } },
+  "confirm_do_upload": { "message": "Add “$file$” to “$target$”", "placeholders": { "file": { "content": "$1" }, "target": { "content": "$2" } } },
+  "confirm_action_aiworker": { "message": "AI Worker action" },
+  "confirm_password_mode": { "message": "Password option" },
+  "confirm_mode_preset": { "message": "saved preset password" },
+  "confirm_mode_unique": { "message": "unique password for this site" },
+  "confirm_change_close": { "message": "Only the listed tabs opened by AI Worker will close." },
+  "confirm_change_secret_transfer": { "message": "The secret will be saved in AI Worker in encrypted form." },
+  "confirm_change_password_generate": { "message": "The password field will be filled and the new entry saved in the extension's local vault." },
+  "confirm_change_password_fill": { "message": "The password will be sent to the site's field after you confirm." },
+  "confirm_change_post": { "message": "After approval, the site will receive this form." },
+  "confirm_change_click": { "message": "The site will carry out the selected control's action." },
+  "confirm_change_field": { "message": "The selected field will change." },
+  "confirm_change_upload": { "message": "The file will be added to the page form." },
+  "confirm_change_keypress": { "message": "The selected key will be sent to the page." },
+  "confirm_change_default": { "message": "AI Worker will perform the action shown above on this site." },
+  "confirm_expiry_under_minute": { "message": "Less than a minute to decide." },
+  "confirm_expiry_minute": { "message": "About one minute remains." },
+  "confirm_expiry_minutes_few": { "message": "$minutes$ minutes remain.", "placeholders": { "minutes": { "content": "$1" } } },
+  "confirm_expiry_minutes_many": { "message": "$minutes$ minutes remain.", "placeholders": { "minutes": { "content": "$1" } } },
   "confirm_loading": {
     "message": "Checking request…"
   },
@@ -21,7 +55,7 @@
     "message": "Site"
   },
   "confirm_origin_frame": {
-    "message": "Field source"
+    "message": "Inside page:"
   },
   "confirm_action": {
     "message": "Action"
@@ -38,6 +72,10 @@
   "confirm_password_submit": {
     "message": "Confirm and fill"
   },
+  "confirm_secret_transfer_title": { "message": "Transfer this secret to AI Worker?" },
+  "confirm_secret_transfer_warning": { "message": "The transfer happens only after you confirm. The value goes straight to AI Worker and is stored encrypted; the AI cannot see it. The secret is excluded from MCP, logs, and responses." },
+  "confirm_secret_transfer_action": { "message": "Transfer the secret to AI Worker without showing it to AI" },
+  "confirm_secret_transfer_submit": { "message": "Confirm secret transfer" },
   "confirm_close_submit": {
     "message": "Confirm closing tabs"
   },
@@ -243,8 +281,12 @@
   "pair_status_running_account": {
     "message": "Account “$account$”: task in progress, “$name$”",
     "placeholders": {
-      "name": { "content": "$1" },
-      "account": { "content": "$2" }
+      "name": {
+        "content": "$1"
+      },
+      "account": {
+        "content": "$2"
+      }
     }
   },
   "pair_device_name": {
@@ -256,7 +298,7 @@
     }
   },
   "pair_code_label": {
-    "message": "Code from the panel"
+    "message": "Connection code"
   },
   "pair_install_button": {
     "message": "Connect"
@@ -271,7 +313,10 @@
     "message": "Connect with code"
   },
   "pair_panel_link": {
-    "message": "AI Worker panel → AI employee tasks → Browsers → Connect browser"
+    "message": "Open browsers in the AI Worker panel"
+  },
+  "mcp_panel_link": {
+    "message": "Open this browser's settings in the panel"
   },
   "pair_code_once": {
     "message": "The code can be used once. You will not need it after connecting."
@@ -293,6 +338,226 @@
   },
   "pair_forget_error": {
     "message": "Could not confirm the disconnect. Your pairing is saved; try again when the server is reachable."
+  },
+  "pairings_heading": {
+    "message": "Connections"
+  },
+  "pairing_loading": {
+    "message": "Loading"
+  },
+  "pair_disconnect": {
+    "message": "Disconnect"
+  },
+  "pair_disconnect_confirm": {
+    "message": "This browser will stop receiving tasks. Connect again with a new code."
+  },
+  "cancel": {
+    "message": "Cancel"
+  },
+  "pairing_aiw": {
+    "message": "AI Worker"
+  },
+  "pairing_aiw_account": {
+    "message": "AI Worker — $account$",
+    "placeholders": {
+      "account": {
+        "content": "$1"
+      }
+    }
+  },
+  "pairing_gloap": {
+    "message": "Gloap — AI Inspector"
+  },
+  "pairing_gloap_label": {
+    "message": "Gloap — AI Inspector $label$",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "pairing_disconnected": {
+    "message": "Not connected"
+  },
+  "pairing_working": {
+    "message": "Task in progress"
+  },
+  "pairing_connected": {
+    "message": "Connected"
+  },
+  "pairing_error": {
+    "message": "Connection error"
+  },
+  "gloap_busy": {
+    "message": "AI Inspector task in progress"
+  },
+  "gloap_last_job": {
+    "message": "Last task: $source$ · $kind$ · $status$ · $at$",
+    "placeholders": {
+      "source": {
+        "content": "$1"
+      },
+      "kind": {
+        "content": "$2"
+      },
+      "status": {
+        "content": "$3"
+      },
+      "at": {
+        "content": "$4"
+      }
+    }
+  },
+  "gloap_error_label": {
+    "message": "Gloap error"
+  },
+  "gloap_permission_text": {
+    "message": "A Gloap task needs access to this site: $hosts$",
+    "placeholders": {
+      "hosts": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_host_pending_badge": {
+    "message": "Gloap is requesting access"
+  },
+  "gloap_host_request": {
+    "message": "Gloap is requesting access to $host$ — source: $source$",
+    "placeholders": {
+      "host": {
+        "content": "$1"
+      },
+      "source": {
+        "content": "$2"
+      }
+    }
+  },
+  "gloap_host_approve": {
+    "message": "Allow"
+  },
+  "gloap_host_deny": {
+    "message": "Deny"
+  },
+  "gloap_host_action_error": {
+    "message": "Could not save your decision."
+  },
+  "gloap_host_policy_heading": {
+    "message": "Site access for pairing $pairing$",
+    "placeholders": {
+      "pairing": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_host_pending_heading": {
+    "message": "Waiting for your decision"
+  },
+  "gloap_host_no_pending": {
+    "message": "No access requests."
+  },
+  "gloap_host_approved_heading": {
+    "message": "Allowed sites"
+  },
+  "gloap_host_no_approved": {
+    "message": "No allowed sites yet."
+  },
+  "gloap_host_remove": {
+    "message": "Remove"
+  },
+  "gloap_host_denied_heading": {
+    "message": "Denied sites"
+  },
+  "gloap_host_no_denied": {
+    "message": "No denied sites."
+  },
+  "gloap_host_allow_denied": {
+    "message": "Allow"
+  },
+  "gloap_manage_hosts": {
+    "message": "Manage sites in settings"
+  },
+  "gloap_allow_site": {
+    "message": "Allow access to all sites"
+  },
+  "gloap_code_label": {
+    "message": "One-time code from the Gloap cabinet (valid for 15 minutes)"
+  },
+  "gloap_code_expired": {
+    "message": "The code expired. Request a new code from the Gloap cabinet."
+  },
+  "gloap_cabinet_link": {
+    "message": "Gloap AI Inspector cabinet"
+  },
+  "gloap_pair_button": {
+    "message": "Connect Gloap"
+  },
+  "gloap_pair_prepare": {
+    "message": "Check code"
+  },
+  "gloap_pair_checking": {
+    "message": "Checking code…"
+  },
+  "gloap_pair_confirm": {
+    "message": "Connect"
+  },
+  "gloap_pair_confirming": {
+    "message": "Connecting…"
+  },
+  "gloap_pair_cancel": {
+    "message": "Cancel"
+  },
+  "gloap_pair_cancel_error": {
+    "message": "Could not cancel the connection."
+  },
+  "gloap_pair_hosts_intro": {
+    "message": "Gloap AI Inspector $label$ will work on these sites:",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_pair_hosts_intro_empty": {
+    "message": "Gloap AI Inspector $label$ did not provide a site list.",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "gloap_pair_hosts_intro_no_label": {
+    "message": "Gloap AI Inspector will work on these sites:"
+  },
+  "gloap_pair_hosts_intro_empty_no_label": {
+    "message": "Gloap AI Inspector did not provide a site list."
+  },
+  "gloap_pair_approved_heading": {
+    "message": "Sites connected to Gloap"
+  },
+  "gloap_pair_host_denied": {
+    "message": "blocked for Gloap"
+  },
+  "gloap_pair_host_fallback": {
+    "message": "For sites outside this list, the extension will ask the first time a job needs one."
+  },
+  "gloap_pair_permissions_denied": {
+    "message": "Allow access to the listed sites in the browser prompt to connect Gloap."
+  },
+  "gloap_code_required": {
+    "message": "Enter the one-time Gloap code."
+  },
+  "gloap_pairing": {
+    "message": "Connecting…"
+  },
+  "gloap_pair_error": {
+    "message": "Could not connect Gloap."
+  },
+  "gloap_disconnect": {
+    "message": "Disconnect Gloap"
+  },
+  "gloap_unpair_error": {
+    "message": "Could not disconnect Gloap."
   },
   "vault_heading": {
     "message": "Password vault"
@@ -335,7 +600,11 @@
   },
   "self_update_notice": {
     "message": "Version $version$ is available — the extension will reload when its tasks are done",
-    "placeholders": { "version": { "content": "$1" } }
+    "placeholders": {
+      "version": {
+        "content": "$1"
+      }
+    }
   },
   "owner_handoff_help": {
     "message": "Complete and submit the form yourself. AI Worker will not press submit or solve a CAPTCHA."
@@ -345,5 +614,233 @@
   },
   "owner_handoff_skip": {
     "message": "Skip"
-  }
+  },
+  "chat_open_button": {
+    "message": "Chat"
+  },
+  "chat_open_error": {
+    "message": "Could not open chat"
+  },
+  "chat_panel_title": { "message": "AI Worker — Chat" },
+  "chat_panel_label": { "message": "Chat with AI" },
+  "chat_nav_chat": { "message": "Chat" },
+  "chat_nav_inspector": { "message": "Inspector" },
+  "chat_connection_loading": { "message": "Loading…" },
+  "chat_connection_connected": { "message": "Connected to the server" },
+  "chat_connection_unpaired": { "message": "Browser is not paired with an AI Worker account" },
+  "chat_connection_connecting": { "message": "Connecting to the server…" },
+  "chat_connection_offline": { "message": "No connection to the server" },
+  "chat_state_load_error": { "message": "Could not load chat state. Check the connection and try again." },
+  "chat_error_heading": { "message": "Could not reach AI Worker" },
+  "chat_reconnect_extension": { "message": "The extension is not paired with your account. Pair it in AI Worker settings and retry." },
+  "chat_retry": { "message": "Retry" },
+  "chat_persona_label": { "message": "Assign to" },
+  "chat_messages_label": { "message": "Chat history" },
+  "chat_input_placeholder": { "message": "Write or dictate a task…" },
+  "chat_input_label": { "message": "Message" },
+  "chat_mic_button": { "message": "Record a voice message" },
+  "handover_owner_turn_heading": { "message": "Your action is needed" },
+  "handover_show_field": { "message": "Show field" },
+  "handover_attach_file": { "message": "File" },
+  "handover_screenshot": { "message": "Capture tab" },
+  "handover_screenshot_area": { "message": "Capture area" },
+  "handover_element_label": { "message": "Element" },
+  "handover_pick_element": { "message": "Select field" },
+  "handover_cancel_pick": { "message": "Cancel selection" },
+  "handover_picker_hint": { "message": "Point at a field and click it. The click stays in the inspector." },
+  "handover_secret_element": { "message": "Secret field not added: its value cannot be sent in chat." },
+  "handover_page_only_secret": { "message": "Enter the code in the field on the page. Do not send it in chat." },
+  "handover_sensitive_text": { "message": "This message contains a password, payment detail, or code. Enter that information only on the page." },
+  "handover_sending": { "message": "Sending to the transferred-tab conversation…" },
+  "handover_progress_doing": { "message": "Working" },
+  "handover_progress_waiting_owner": { "message": "Waiting for you" },
+  "handover_progress_saved": { "message": "Saved" },
+  "handover_copy": { "message": "Copy" },
+  "handover_copied": { "message": "Copied" },
+  "handover_comment_placeholder": { "message": "Comment on this field" },
+  "handover_remove": { "message": "Remove" },
+  "handover_screenshot_ready": { "message": "Screenshot added. Form fields were hidden." },
+  "handover_copy_failed": { "message": "Could not copy the value." },
+  "handover_value": { "message": "Value" },
+  "handover_file_limit": { "message": "Choose up to five files, 4 MB each (12 MB total)." },
+  "handover_field_missing": { "message": "The field was not found after the page changed. Select it again." },
+  "handover_field_show_failed": { "message": "Could not show the field on the page." },
+  "handover_screenshot_failed": { "message": "Could not safely capture the tab." },
+  "handover_picker_failed": { "message": "Could not select an element on this page." },
+  "handover_elements_limit": { "message": "Select no more than eight elements." },
+  "handover_owner_turn_expired": { "message": "This request has already ended or expired." },
+  "handover_notification_title": { "message": "Reply about the transferred tab" },
+  "handover_notification_new": { "message": "New message from the AI" },
+  "chat_send_button": { "message": "Send" },
+  "chat_transfer_button": { "message": "Hand over tab" },
+  "chat_duration_10": { "message": "10 min" },
+  "chat_duration_30": { "message": "30 min" },
+  "chat_duration_60": { "message": "1 hr" },
+  "chat_duration_120": { "message": "2 hr" },
+  "chat_duration_240": { "message": "4 hr" },
+  "chat_duration_1440": { "message": "24 hr" },
+  "chat_pending_confirmation": { "message": "The AI prepared changes. Review the conversation and confirm them here." },
+  "chat_apply": { "message": "Confirm and apply" },
+  "chat_discard": { "message": "Reject" },
+  "chat_execute_plan": { "message": "Run" },
+  "chat_confirm_submit": { "message": "Send the form?" },
+  "chat_cancel_plan": { "message": "Cancel" },
+  "chat_save_site_template": { "message": "Save as a template for this site" },
+  "chat_wrong_answer": { "message": "Answer is incorrect" },
+  "chat_wrong_sent": { "message": "Sent to developers" },
+  "chat_followup_yes": { "message": "Yes" },
+  "chat_followup_no": { "message": "No" },
+  "chat_wrong_limited": { "message": "Report limit reached" },
+  "chat_privacy": { "message": "Do not send passwords, card details, or one-time codes." },
+  "chat_status_unpaired": { "message": "Connect the extension to your AI Worker account" },
+  "chat_status_handover_pending": { "message": "Tab handed over; waiting for the AI to connect" },
+  "chat_status_active": { "message": "The AI controls this tab" },
+  "chat_status_detached": { "message": "The AI no longer controls this tab" },
+  "chat_return_tab": { "message": "Return tab" },
+  "chat_return_done": { "message": "Tab handover cancelled." },
+  "chat_detach_ai": { "message": "Detach AI" },
+  "chat_detach_done": { "message": "The AI was detached from the tab." },
+  "chat_sending": { "message": "Sending message…" },
+  "chat_processing": { "message": "Processing confirmation…" },
+  "chat_transfer_done": { "message": "Tab handed over. You can continue the task in chat." },
+  "chat_recording": { "message": "Recording… Press again to transcribe." },
+  "chat_transcript_ready": { "message": "Transcript ready. Review and send it." },
+  "chat_audio_too_large": { "message": "Recording is too large. Record a shorter message." },
+  "chat_voice_unavailable": { "message": "Allow microphone access to use voice input." },
+  "prof_title": {
+    "message": "AI Worker — Pro mode"
+  },
+  "prof_pick_button": {
+    "message": "Select element"
+  },
+  "prof_pick_cancel": {
+    "message": "Cancel selection"
+  },
+  "prof_pick_hint": {
+    "message": "Point to an element and click it. This click will not reach the site."
+  },
+  "prof_pick_error": {
+    "message": "Could not select an element on this page"
+  },
+  "prof_selector": {
+    "message": "Recommended selector"
+  },
+  "prof_copy_selector": {
+    "message": "Copy selector"
+  },
+  "prof_step_example": {
+    "message": "Step example"
+  },
+  "prof_copy_step": {
+    "message": "Copy step JSON"
+  },
+  "prof_tag": {
+    "message": "Tag"
+  },
+  "prof_role": {
+    "message": "Role"
+  },
+  "prof_role_value_button": {
+    "message": "button"
+  },
+  "prof_role_value_link": {
+    "message": "link"
+  },
+  "prof_role_value_textbox": {
+    "message": "text field"
+  },
+  "prof_role_value_combobox": {
+    "message": "selection list"
+  },
+  "prof_role_value_listbox": {
+    "message": "list box"
+  },
+  "prof_role_value_checkbox": {
+    "message": "checkbox"
+  },
+  "prof_role_value_radio": {
+    "message": "radio button"
+  },
+  "prof_role_value_switch": {
+    "message": "switch"
+  },
+  "prof_role_value_heading": {
+    "message": "heading"
+  },
+  "prof_role_value_paragraph": {
+    "message": "paragraph"
+  },
+  "prof_name": {
+    "message": "Name"
+  },
+  "prof_type": {
+    "message": "Type"
+  },
+  "prof_current_value": {
+    "message": "Current value"
+  },
+  "prof_secret": {
+    "message": "Secret field exists; its value is hidden"
+  },
+  "prof_secret_name": {
+    "message": "Secret field"
+  },
+  "prof_matches": {
+    "message": "Selector matches: $count$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "prof_unique": {
+    "message": "Selector is unique"
+  },
+  "prof_not_unique": {
+    "message": "Selector is not unique"
+  },
+  "prof_ambiguous_basis": {
+    "message": "$count$ elements share the original label; an exact CSS path is shown",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "prof_copied": {
+    "message": "Copied"
+  },
+  "prof_copy_failed": {
+    "message": "Could not copy"
+  },
+  "prof_no_active_tab": {
+    "message": "No active website tab"
+  },
+  "prof_unsupported_page": {
+    "message": "Selection is available only on a regular website page"
+  },
+  "pair_unified_hint": {
+    "message": "Enter a pairing code from kra.name or Gloap — the service is detected automatically."
+  },
+  "pair_unified_code_label": {
+    "message": "Pairing code"
+  },
+  "pair_code_invalid": {
+    "message": "Invalid code format. Check the pairing code."
+  },
+  "pair_code_rejected": {
+    "message": "The code was not accepted. Check it and request a new one."
+  },
+  "task_panel_heading": { "message": "Your action is needed" },
+  "task_done": { "message": "Done" },
+  "task_not_ok": { "message": "I cannot do this" },
+  "task_answer_label": { "message": "Task answer" },
+  "task_privacy": { "message": "Do not send passwords, card details, or codes here. Enter them only on the page." },
+  "task_continue_default": { "message": "Complete the action on the task page." },
+  "task_element_prefix": { "message": "Element on page:" },
+  "task_enter_answer": { "message": "Enter your answer above." },
+  "task_choose_option": { "message": "Choose one of the options." },
+  "task_answer_failed": { "message": "Could not send the answer." },
+  "task_not_ok_sent": { "message": "The task will return this step for error handling." },
+  "task_answer_sent": { "message": "Answer sent to the task." }
 }

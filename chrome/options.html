@@ -17,6 +17,66 @@
     <p id="write-only-note" class="muted" hidden></p>
     <p id="error" role="alert" class="error" hidden></p>
 
+    <section class="card pairings-options">
+      <h2 data-i18n="pairings_heading">Подключения</h2>
+      <p class="muted" data-i18n="pair_unified_hint">Введите код подключения из kra.name или Gloap — сервис определится автоматически.</p>
+      <form id="options-pair-form">
+        <label for="options-pair-code" data-i18n="pair_unified_code_label">Код подключения</label>
+        <input id="options-pair-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="64" required>
+        <button class="button primary" type="submit" data-i18n="pair_button">Подключить</button>
+      </form>
+      <article class="entry">
+        <strong id="options-aiw-title">AI Worker</strong>
+        <p id="options-aiw-status" class="muted"></p>
+        <button id="options-aiw-disconnect" class="button danger" type="button" data-i18n="pair_disconnect">Отключить AI Worker</button>
+      </article>
+      <article class="entry">
+        <strong id="options-gloap-title">Gloap — ИИ-инспектор</strong>
+        <p id="options-gloap-status" class="muted"></p>
+        <p id="options-gloap-last-job" class="muted" hidden></p>
+        <p id="options-gloap-error" class="error" hidden></p>
+        <p id="options-gloap-permission" class="warning" hidden></p>
+        <div class="row" id="options-gloap-actions">
+          <button id="options-gloap-permission-btn" class="button secondary" type="button" data-i18n="gloap_allow_site">Разрешить доступ ко всем сайтам</button>
+          <button id="options-gloap-disconnect" class="button danger" type="button" data-i18n="gloap_disconnect">Отключить Gloap</button>
+        </div>
+        <section id="options-gloap-host-policy" class="gloap-host-policy" hidden>
+          <h3 data-i18n="gloap_host_policy_heading">Доступ к сайтам для этого подключения</h3>
+          <div>
+            <h4 data-i18n="gloap_host_pending_heading">Ожидают вашего решения</h4>
+            <p id="options-gloap-host-empty" class="muted" data-i18n="gloap_host_no_pending">Нет запросов на доступ.</p>
+            <ul id="options-gloap-host-pending" class="gloap-host-list"></ul>
+          </div>
+          <div>
+            <h4 data-i18n="gloap_host_approved_heading">Разрешённые сайты</h4>
+            <p id="options-gloap-host-approved-empty" class="muted" data-i18n="gloap_host_no_approved">Пока нет разрешённых сайтов.</p>
+            <ul id="options-gloap-host-approved" class="gloap-host-list"></ul>
+          </div>
+          <div>
+            <h4 data-i18n="gloap_host_denied_heading">Отклонённые сайты</h4>
+            <p id="options-gloap-host-denied-empty" class="muted" data-i18n="gloap_host_no_denied">Нет отклонённых сайтов.</p>
+            <ul id="options-gloap-host-denied" class="gloap-host-list"></ul>
+          </div>
+        </section>
+        <form id="options-gloap-form" hidden>
+          <label data-i18n="gloap_code_label" for="options-gloap-code">Одноразовый код из кабинета Gloap</label>
+          <input id="options-gloap-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="64" required>
+          <a href="https://gloap.net/" target="_blank" rel="noopener" data-i18n="gloap_cabinet_link">Кабинет ИИ-инспектора Gloap</a>
+          <button class="button primary" type="submit" data-i18n="gloap_pair_button">Подключить Gloap</button>
+        </form>
+        <div id="options-gloap-review" class="gloap-pair-review" hidden>
+          <p id="options-gloap-review-text"></p>
+          <p id="options-gloap-review-hosts" class="gloap-pair-hosts"></p>
+          <p id="options-gloap-review-note" class="muted"></p>
+          <div class="row">
+            <button id="options-gloap-confirm" class="button primary" type="button" data-i18n="gloap_pair_confirm">Подключить</button>
+            <button id="options-gloap-cancel" class="button secondary" type="button" data-i18n="gloap_pair_cancel">Отмена</button>
+          </div>
+        </div>
+      </article>
+      <p id="pairings-error" class="error" role="alert" hidden></p>
+    </section>
+
     <section class="card">
       <h2>Сеансы MCP</h2>
       <p class="muted">Максимум одновременных сеансов в этом браузере. Переданная вкладка занимает один сеанс; остальные задания и сеансы используют свои вкладки.</p>

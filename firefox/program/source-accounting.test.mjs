@@ -15,7 +15,7 @@ const task174Steps = [
   { op: "if", cond: { var: "bids_left", eq: "0" }, then: [{ op: "stop", mode: "ok" }] },
   { op: "try", steps: [
     { op: "goto", url: "https://freelancer.com/search/projects" },
-    { op: "wait", selector: ".project-list", timeout: 1 },
+    { op: "wait", selector: "app-search-results-projects", timeout: 1 },
     { op: "extract_list", item: ".project", fields: { title: "h2", url: "a" }, into: "items" },
   ], catch: [] },
   { op: "for_each", list: "items", as: "item", steps: [] },
@@ -85,4 +85,52 @@ test("an actual empty list read remains one empty source", async () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "empty");
   assert.equal(rows[0].found, 0);
+});
+
+test("Freelancer project search reloads once when its results element is missed after navigation", async () => {
+  let reloads = 0, attempts = 0;
+  const driver = {
+    url: async () => "https://www.freelancer.com/search/projects",
+    scroll: async () => {},
+    waitFor: async () => { attempts++; if (!reloads) throw new Error("timeout waiting for selector app-search-results-projects"); },
+    reload: async () => { reloads++; },
+    extractList: async () => [],
+    outerHtml: async () => "<div class='project'></div>",
+    pageState: async () => "normal", textLength: async () => 400,
+  };
+  const source = { op: "try", _src: "Freelancer task", _srci: 1,
+    steps: [{ op: "scroll", times: 1 }, { op: "wait", selector: "app-search-results-projects", timeout: 0.001 },
+      { op: "extract_list", item: ".project", fields: { title: "h2" }, into: "items" }], catch: [] };
+  const steps = [source];
+  const interpreter = new Interpreter({ driver, program: { steps }, job: { params: {}, limits: { actions: 10 } }, api: {}, human: new Pacing({ fast: true }) });
+
+  await interpreter.run(steps);
+
+  assert.equal(reloads, 1);
+  assert.equal(attempts, 2);
+});
+
+test("a failed Freelancer search source records challenge and empty-shell evidence after its one reload", async () => {
+  for (const [pageState, textLength, expected] of [["challenge", 240, /challenge page after one reload/u], ["empty", 0, /empty shell after one reload/u]]) {
+    let reloads = 0;
+    const driver = {
+      url: async () => "https://www.freelancer.com/search/projects",
+      scroll: async () => {},
+      waitFor: async () => { throw new Error("timeout waiting for selector app-search-results-projects"); },
+      reload: async () => { reloads++; }, extractList: async () => [],
+      pageState: async () => pageState, textLength: async () => textLength,
+    };
+    const source = { op: "try", _src: "Freelancer task", _srci: 1,
+      steps: [{ op: "scroll", times: 1 }, { op: "wait", selector: "app-search-results-projects", timeout: 0.001 },
+        { op: "extract_list", item: ".project", fields: { title: "h2" }, into: "items" }], catch: [] };
+    const steps = [source];
+    const interpreter = new Interpreter({ driver, program: { steps }, job: { params: {}, limits: { actions: 10 } }, api: {}, human: new Pacing({ fast: true }) });
+
+    await interpreter.run(steps).catch((error) => assert.match(error.message, /ни один источник не прочитан/u));
+
+    const row = interpreter.sourcesReport()[0];
+    assert.equal(reloads, 1);
+    assert.equal(row.status, "error");
+    assert.match(row.error, expected);
+  }
 });
