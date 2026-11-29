@@ -27,6 +27,25 @@ input[type=checkbox] { width: 17px; height: 17px; vertical-align: middle; }
 .entry-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .entry strong { display: block; }
 .entry code { display: block; overflow-wrap: anywhere; }
+.pairings-options h2 { margin-bottom: 12px; }
+.pairings-options .entry { display: grid; gap: 4px; }
+.pairings-options .entry p { margin: 0; }
+.pairings-options .entry .button { justify-self: start; margin-top: 6px; }
+.pairings-options .row { justify-content: flex-start; flex-wrap: wrap; }
+.pairings-options form { margin-top: 10px; }
+.pairings-options .gloap-pair-review { display: grid; gap: 8px; margin-top: 12px; }
+.pairings-options .gloap-pair-review p { margin: 0; }
+.pairings-options .gloap-pair-hosts { margin: 0; overflow-wrap: anywhere; }
+.pairings-options .gloap-pair-hosts .denied { color: #68738a; }
+.gloap-host-policy { display: grid; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid #e1e5ed; }
+.gloap-host-policy h3 { margin: 0; font-size: 16px; }
+.gloap-host-policy h4 { margin: 0 0 4px; font-size: 14px; }
+.gloap-host-policy p { margin: 4px 0; }
+.gloap-host-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.gloap-host-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid #e1e5ed; border-radius: 8px; }
+.gloap-host-list li span { min-width: 0; overflow-wrap: anywhere; }
+.gloap-host-list .button { flex: none; margin: 0; }
+.pairings-options [hidden] { display: none !important; }
 .muted { color: #68738a; font-size: 13px; }
 .backup-row { justify-content: flex-start; flex-wrap: wrap; margin-top: 14px; }
 .revealed { margin-top: 10px; padding: 8px 10px; background: #fff8df; border-radius: 6px; user-select: all; }

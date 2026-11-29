@@ -111,6 +111,16 @@ export class UnpackedSelfUpdater {
     return candidate ? { available_version: candidate.version, deferred: candidate.deferred, deferred_since: candidate.busy_since } : null;
   }
 
+  /** Why the version on disk is not running yet, for the device's diagnostics on the core; null when there is nothing newer. */
+  diagnostics() {
+    const candidate = this.enabled ? this.state.candidate : null;
+    if (!candidate) return null;
+    const now = this.now(), retry = (this.state.retry_history || []).find((item) => item.version === candidate.version);
+    const attempts = this.state.daily?.day === utcDay(now) ? this.state.daily.attempts : 0;
+    const wait = candidate.busy_since != null ? "busy" : attempts >= DAILY_LIMIT ? "daily_limit" : retry && now < retry.not_before ? "cooldown" : "ready";
+    return { available_version: candidate.version, wait };
+  }
+
   async start() {
     await this.load();
     const getSelf = this.ext?.management?.getSelf;
@@ -134,6 +144,9 @@ export class UnpackedSelfUpdater {
       this.state.completion = { ...attempt, logged: false, reported: false };
       this.state.candidate = null;
       this.state.retry = null;
+      // The daily limit stops a loop of reloads that never load the new version; one that did is not an attempt to count
+      // (24.11.2026: three good updates by 13:53 UTC kept Edge on 0.10.136 until midnight).
+      if (this.state.daily) this.state.daily.attempts = Math.max(0, this.state.daily.attempts - 1);
     } else {
       const previous = this.state.retry_history.find((item) => item.version === attempt.to)
         || (this.state.retry?.version === attempt.to ? this.state.retry : null);
